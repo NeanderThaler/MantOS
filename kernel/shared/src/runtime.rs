@@ -175,6 +175,13 @@ pub trait Target: Threads + ProgramMemory {
         crate::audio::backend_available::<Self>()
     }
 
+    /// Whether the target has a checked device-period path for service-owned
+    /// streams. Targets without one reject service audio with
+    /// `DeviceUnavailable` instead of leaving PCM queues undrained.
+    fn service_audio_available() -> bool {
+        false
+    }
+
     /// Writes one kernel diagnostic line.
     fn log(text: &str);
 
@@ -985,8 +992,8 @@ pub fn exit_with_reason<T: Target>(status: i32, reason: EndReason) -> ! {
     if !already_ended {
         let id = T::current_id();
         crate::io::release_process::<T>(id);
-        crate::messages::release_process::<T>(id);
         crate::audio::release_process::<T>(id);
+        crate::messages::release_process::<T>(id);
         T::release_resources(id);
         report_startup_exit::<T>(index, status);
         if let Some(waiter) = locked::<T, _>(|table| table.end_with_reason(index, status, reason)) {
@@ -1114,8 +1121,8 @@ fn kill_with_reason<T: Target>(id: u32, status: i32, reason: EndReason) -> Resul
             return Ok(());
         }
         crate::io::release_process::<T>(id);
-        crate::messages::release_process::<T>(id);
         crate::audio::release_process::<T>(id);
+        crate::messages::release_process::<T>(id);
         T::release_resources(id);
         for thread in 0..length {
             let member = locked::<T, _>(|table| {
@@ -1351,6 +1358,7 @@ pub(crate) mod tests {
         messages: Messages,
         startable: bool,
         audio_backend_available: bool,
+        service_audio_available: bool,
         /// Blocks in use, and how many more there are.
         blocks: usize,
         available: usize,
@@ -1389,6 +1397,7 @@ pub(crate) mod tests {
             messages: Messages::new(),
             startable: true,
             audio_backend_available: true,
+            service_audio_available: true,
             blocks: 0,
             available: usize::MAX,
             map_fails: false,
@@ -1500,9 +1509,13 @@ pub(crate) mod tests {
         machine(|machine| machine.audio_backend_available = value);
     }
 
+    pub(crate) fn set_service_audio_available(value: bool) {
+        machine(|machine| machine.service_audio_available = value);
+    }
+
     pub(crate) fn crash_process(id: u32) {
-        crate::messages::release_process::<Machine>(id);
         crate::audio::release_process::<Machine>(id);
+        crate::messages::release_process::<Machine>(id);
         machine(|machine| {
             if let Some(index) = machine.table.find(id) {
                 machine
@@ -1811,6 +1824,10 @@ pub(crate) mod tests {
         fn audio_backend_available() -> bool {
             machine(|machine| machine.audio_backend_available)
                 || crate::audio::backend_available::<Self>()
+        }
+
+        fn service_audio_available() -> bool {
+            machine(|machine| machine.service_audio_available)
         }
 
         fn log(text: &str) {
