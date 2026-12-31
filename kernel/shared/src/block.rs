@@ -141,4 +141,12 @@ pub trait BlockDevice {
         let _ = (lba, buffer);
         Err(BlockError::WriteUnsupported)
     }
+
+    /// Write hook for filesystem metadata and file updates. Raw device users
+    /// continue to use [`BlockDevice::write_sector`], so a device can keep those
+    /// operations restricted while allowing a mounted filesystem to grow.
+    #[doc(hidden)]
+    fn write_sector_for_filesystem(&mut self, lba: u64, buffer: &[u8]) -> Result<(), BlockError> {
+        self.write_sector(lba, buffer)
+    }
 }
