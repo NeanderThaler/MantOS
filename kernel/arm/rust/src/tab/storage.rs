@@ -10,10 +10,12 @@ use core::fmt::Write;
 use core::ptr::addr_of_mut;
 use core::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
-use mantos_core::block::{BlockDevice, BlockError, Sector};
+use mantos_core::block::{BlockDevice, BlockError, Sector, SECTOR_SIZE};
 use mantos_core::files::{FileError, FileSystem};
 use mantos_core::log_file::{self, LogError, LogFile, LogOnly, Runs};
-use mantos_core::runtime;
+use mantos_core::runtime::{self, Target};
+use mantos_core::sd_flash::{self, Authorization, CardIdentity, FlashError, ImageSource};
+use mantos_core::sd_flash_abi::{SdFlashConfirmation, SdFlashReport};
 use mantos_core::volume::{self, Volume, VolumeInfo};
 
 use super::card_files::{self, CardFiles};
@@ -32,6 +34,10 @@ const PROGRAM: &str = "/sd/mantos/bin/hello";
 const FLUSH_SECTORS: u32 = 64;
 /// Failed transfers which are reported.
 const REPORTS: u32 = 10;
+/// Fixed streaming buffer; the complete image never needs to be in RAM.
+const FLASH_BUFFER_SECTORS: usize = 64;
+static mut FLASH_BUFFER: [u8; FLASH_BUFFER_SECTORS * SECTOR_SIZE] =
+    [0; FLASH_BUFFER_SECTORS * SECTOR_SIZE];
 
 macro_rules! say {
     ($($text:tt)*) => {
@@ -64,6 +70,14 @@ struct Reported {
 }
 
 impl Reported {
+    fn card_identity(&self) -> CardIdentity {
+        let cid = self.card.card().identity().cid;
+        CardIdentity {
+            serial: cid[1].wrapping_shl(8) | (cid[0] >> 24),
+            sectors: self.card.sector_count(),
+        }
+    }
+
     fn report(&mut self) {
         if let Some(failure) = self.card.card().failure() {
             if self.reports < REPORTS {
@@ -80,6 +94,45 @@ impl Reported {
             }
         }
     }
+}
+
+struct FileSource<'a> {
+    path: &'a str,
+    length: u64,
+    on_target_card: bool,
+}
+
+impl ImageSource for FileSource<'_> {
+    fn len(&self) -> u64 {
+        self.length
+    }
+
+    fn read(&mut self, offset: u64, output: &mut [u8]) -> Result<usize, FlashError> {
+        if self.on_target_card {
+            return Err(FlashError::SourceOverlap);
+        }
+        let read = Pi::files(|files| files.read_range_result(self.path, offset, output))
+            .and_then(|result| result.ok())
+            .ok_or(FlashError::SourceRead)?;
+        if read > output.len() {
+            return Err(FlashError::SourceRead);
+        }
+        Ok(read)
+    }
+}
+
+fn sd_relative(path: &str) -> Option<&str> {
+    let path = path.strip_prefix('/').unwrap_or(path);
+    let (first, rest) = path.split_once('/').unwrap_or((path, ""));
+    first.eq_ignore_ascii_case("sd").then_some(rest)
+}
+
+fn show_report(report: &SdFlashReport) {
+    let _ = write!(Console, "SD flash: {} bytes, SHA-256 ", report.length);
+    for &byte in &report.digest {
+        let _ = write!(Console, "{byte:02x}");
+    }
+    let _ = writeln!(Console);
 }
 
 impl BlockDevice for Reported {
@@ -142,6 +195,43 @@ fn with<R>(operation: impl FnOnce(&mut Storage) -> R) -> Option<R> {
     }
     interrupt_restore(status);
     result
+}
+
+/// Holds the card against normal users, but lets the flash engine run with
+/// interrupts enabled. Only the short lock transitions disable them. A possible
+/// write drops the old volume and unmounts `/sd`; pre-write rejections restore it.
+fn with_flash<R>(
+    operation: impl FnOnce(&mut Storage, &mut bool) -> Result<R, FlashError>,
+) -> Result<R, FlashError> {
+    let status = interrupt_save();
+    let acquired = !BUSY.swap(true, SeqCst);
+    let mut result = None;
+    if acquired {
+        // SAFETY: Interrupts are disabled and `BUSY` keeps a second use out.
+        // Taking the storage also makes later `/sd` operations fail during flash.
+        if let Some(mut storage) = unsafe { (*addr_of_mut!(STORAGE)).take() } {
+            let mut write_attempted = false;
+            crate::interrupts::enable_interrupts();
+            let answer = operation(&mut storage, &mut write_attempted);
+            let _ = interrupt_save();
+            if write_attempted {
+                // SAFETY: Interrupts are disabled and the card lock is held.
+                // The old volume is dropped instead of being restored.
+                unsafe { process::unmount_card() };
+            } else {
+                // SAFETY: No write was attempted, so the old mount is still valid.
+                unsafe { *addr_of_mut!(STORAGE) = Some(storage) };
+            }
+            result = Some(answer);
+        }
+        BUSY.store(false, SeqCst);
+    }
+    interrupt_restore(status);
+    match result {
+        Some(result) => result,
+        None if acquired => Err(FlashError::CardUnavailable),
+        None => Err(FlashError::Busy),
+    }
 }
 
 /// The card's files, as programs see them in `/sd`.
@@ -486,6 +576,78 @@ pub fn install_kernel(stage: &mut [u8], length: usize) -> Result<(), NotInstalle
     .unwrap_or(Err(NotInstalled::NoFiles));
     say!(
         "Card: kernel of {length} bytes: {result:?} after {} ms",
+        micros().wrapping_sub(began) / 1000
+    );
+    result
+}
+
+/// Streams one image only after the caller confirmed this card's serial and
+/// capacity. Normal card users are excluded for the whole operation.
+pub fn flash_image(
+    path: &str,
+    confirmation: SdFlashConfirmation,
+    report: &mut SdFlashReport,
+) -> Result<(), FlashError> {
+    if confirmation.reserved != 0 {
+        return Err(FlashError::InvalidArgument);
+    }
+    let began = micros();
+    let result = with_flash(|storage, write_attempted| {
+        let (length, relative) = if let Some(relative) = sd_relative(path) {
+            if relative.is_empty() {
+                return Err(FlashError::InvalidArgument);
+            }
+            let length = storage
+                .volume
+                .file_size_result(relative)
+                .map_err(|_| FlashError::SourceRead)?
+                .ok_or(FlashError::SourceRead)?;
+            (length, Some(relative))
+        } else {
+            let length = Pi::files(|files| files.file_size_result(path))
+                .and_then(|result| result.ok())
+                .flatten()
+                .ok_or(FlashError::SourceRead)?;
+            (length, None)
+        };
+        if length == 0 || length % SECTOR_SIZE as u64 != 0 {
+            return Err(FlashError::InvalidLength);
+        }
+        let (source_runs, on_target_card) = if let Some(relative) = relative {
+            let runs = log_file::runs_of(&mut storage.volume, relative)
+                .map_err(|_| FlashError::SourceOverlap)?;
+            (Some(runs), true)
+        } else {
+            (None, false)
+        };
+        let device = storage.volume.device_mut();
+        let actual = device.device().card_identity();
+        let supplied = CardIdentity {
+            serial: confirmation.serial,
+            sectors: confirmation.sectors,
+        };
+        let authorization = Authorization::new(actual, supplied, source_runs.as_ref());
+        let mut source = FileSource {
+            path,
+            length,
+            on_target_card,
+        };
+        // SAFETY: `BUSY` excludes other flash users and nobody else uses this buffer.
+        let buffer = unsafe { &mut *addr_of_mut!(FLASH_BUFFER) };
+        let mut guard = device.flash_guard();
+        sd_flash::flash(
+            &mut guard,
+            &mut source,
+            &authorization,
+            buffer,
+            report,
+            &mut show_report,
+            &mut |_| feed_watchdog(),
+            write_attempted,
+        )
+    });
+    say!(
+        "SD flash: {result:?} after {} ms",
         micros().wrapping_sub(began) / 1000
     );
     result

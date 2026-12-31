@@ -47,6 +47,8 @@ pub mod runtime;
 pub mod read_only;
 pub mod sched;
 pub mod screen;
+pub mod sd_flash;
+pub mod sd_flash_abi;
 pub mod settings;
 pub mod sha256;
 pub mod switching;
