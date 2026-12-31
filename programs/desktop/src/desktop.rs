@@ -84,6 +84,15 @@ fn end_shell(id: u64, pid: u32) {
     let _ = sdk::terminal_close(id);
 }
 
+fn gui_key_inputs(extended: bool, scancode: u8) -> ([Input; 2], usize) {
+    let first = if extended {
+        Input::Key(KEY_EXTENDED)
+    } else {
+        Input::Key(scancode)
+    };
+    ([first, Input::Key(scancode)], if extended { 2 } else { 1 })
+}
+
 fn decimal(mut value: u32, output: &mut [u8]) -> Option<usize> {
     let mut digits = [0u8; 10];
     let mut start = digits.len();
@@ -480,14 +489,6 @@ impl Desktop {
         }
     }
 
-    fn focused_gui(&self) -> Option<u64> {
-        self.scene
-            .windows
-            .focused()
-            .filter(|window| window.kind.is_gui())
-            .map(|window| window.id)
-    }
-
     fn route_gui_mouse(&self, left: bool, right: bool, wheel: Option<i8>) {
         let id = self.gui_press.or_else(|| {
             // Not through the taskbar or the menu.
@@ -574,9 +575,6 @@ impl Desktop {
         if scancode == KEY_EXTENDED {
             // Held back until the next byte tells which key it is.
             self.extended_key = true;
-            if let Some(id) = self.focused_gui() {
-                Self::send_input(id, Input::Key(scancode));
-            }
             return;
         }
         let extended = core::mem::replace(&mut self.extended_key, false);
@@ -602,7 +600,10 @@ impl Desktop {
         }
         if let Some(window) = self.scene.windows.focused() {
             if window.kind.is_gui() {
-                Self::send_input(window.id, Input::Key(scancode));
+                let (inputs, count) = gui_key_inputs(extended, scancode);
+                for input in &inputs[..count] {
+                    Self::send_input(window.id, *input);
+                }
                 return;
             }
         }
@@ -868,6 +869,14 @@ pub fn run(mut info: sdk::GraphicsInfo) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gui_arrow_keys_keep_the_extended_prefix() {
+        let (inputs, count) = gui_key_inputs(true, 0x50);
+        assert_eq!(&inputs[..count], &[Input::Key(0xe0), Input::Key(0x50)]);
+        let (inputs, count) = gui_key_inputs(false, 0x1c);
+        assert_eq!(&inputs[..count], &[Input::Key(0x1c)]);
+    }
 
     #[test]
     fn f1_launches_task_manager() {

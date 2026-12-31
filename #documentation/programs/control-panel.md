@@ -37,4 +37,4 @@ The focused PC smoke harness is opt-in and is not part of `pc-boot`. From a prep
 python3 tools/control_panel_qemu_test.py --disk mantoshdd.img --kernel kernel/x64/kernel64.bin --artifacts target/control-panel-smoke
 ```
 
-It copies the disk, starts the desktop and Control Panel, chooses `en`, saves, reopens the editor, checks actual key translation, and reads the persisted value. Its offline decoder and input tests run with `py -m unittest tools.control_panel_qemu_test_test`. The runtime check is not evidence until QEMU has completed it successfully.
+It copies the disk, starts the desktop and Control Panel, chooses `en`, saves, reopens the editor, checks actual key translation, and reads the persisted value. It also reports how long the popup, highlight, and selection frames take to become visible after their keys. Its offline decoder and input tests run with `py -m unittest tools.control_panel_qemu_test_test`. The runtime check is not evidence until QEMU has completed it successfully.
