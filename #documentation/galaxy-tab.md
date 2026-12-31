@@ -160,7 +160,7 @@ In the shell it is `kernel reload FILE [SHA256]`. The image lasts until the next
 
 ## microSD card
 
-MantOS reads the card in the slot and shows its files in `/sd`, where programs can also start (`/sd/mantos/bin/hello`). It takes FAT32, FAT16 or exFAT behind an MBR, a GPT or no partition table, and names any other file system without touching it. The card holds the user's data, so MantOS writes only into the sectors of files which were made there beforehand: the text of the kernel log into `mantos/log.txt`, and kernels into `mantos/kernel` (see below). It never changes the FAT or bitmap, directories or other sectors ([log_file.rs](../kernel/shared/src/log_file.rs) refuses every other write), and it writes nothing into a file which does not start with zeros or its own `MANTOS LOG` line.
+MantOS reads the card in the slot and shows its files in `/sd`, where programs can also start (`/sd/mantos/bin/hello`). It takes FAT32, FAT16 or exFAT behind an MBR, a GPT or no partition table, and names any other file system without touching it. FAT32 files can be created, changed, renamed and deleted normally, including the FAT and directory updates needed for those operations. FAT16 and exFAT remain read-only because their drivers currently implement reads only. Raw sector writes are a separate, guarded operation: they remain limited to the prepared log file `mantos/log.txt` and prepared kernel files in `mantos/kernel` (see below), and those mappings are refreshed after filesystem changes. The log writer still accepts only a file which starts with zeros or its own `MANTOS LOG` line.
 
 Prepare the card from LineageOS with the programs of a tablet build. LineageOS mounts the card only after the screen is unlocked once after a restart. `XXXX-XXXX` is the card's folder, as `adb shell ls /mnt/media_rw` shows it:
 
@@ -187,7 +187,7 @@ The log is written once a second and when MantOS finishes. A watchdog reset lose
 
 - MantOS goes only into the **recovery** partition (10 MB). Never write the bootloader, `EFS` or the boot partition.
 - MantOS does not touch the internal storage.
-- On the microSD card it writes only the sectors of the log file and of the prepared kernel files.
+- On the microSD card, normal FAT32 filesystem writes are allowed; FAT16 and exFAT are read-only. Raw sector writes remain limited to the prepared log and kernel files.
 - Keep the TWRP image that was in the recovery partition, and put it back after the tests.
 - Every image restarts the tablet itself or arms the watchdog, and follows the two rules below.
 

@@ -10,7 +10,7 @@ This page describes the features and commands in the current source. The
 | --- | --- | --- | --- |
 | Boot | 64-bit Rust kernel after the 32-bit pre-kernel | ARM Rust kernel as firmware, started once from Linux | The same ARM kernel in the recovery partition |
 | Processes | Shared scheduler and private page tables | The same, with the ARM MMU | As on the Pi |
-| Files | FAT32 reads and writes on the boot disk; a USB stick read-only at `/usb` | Files of the kernel image; one writable FAT32 USB stick at `/usb` | Files of the kernel image; the microSD card read-only at `/sd` (FAT32, FAT16, exFAT) |
+| Files | FAT32 reads and writes on the boot disk; a USB stick read-only at `/usb` | Files of the kernel image; one writable FAT32 USB stick at `/usb` | Files of the kernel image; the microSD card at `/sd` (FAT32 read/write; FAT16 and exFAT read-only) |
 | Files in memory | `/tmp`, empty after a restart | The same | `/tmp`; also files saved elsewhere in the image, until a restart |
 | Storage drivers | ATA/IDE PIO; USB/SATA BIOS boot with a RAM disk snapshot; USB mass storage | USB mass storage; the SD card only in separate log images | microSD controller |
 | Network | e1000 or Realtek; ARP, IPv4, TCP, UDP, DHCP, and DNS settings | USB Ethernet (a serial link in QEMU) with the same shared stack | Wi-Fi with WPA2-PSK and the same shared stack; needs the chip's firmware |
@@ -115,8 +115,9 @@ of the small display.
 
 - **Storage:** the ATA/IDE driver is only tested in QEMU, not on a real PC.
   The Pi mounts one FAT32 USB partition at `/usb`; a physical stick is not
-  tested on the board. The PC only reads a stick, and the tablet writes on its
-  card only into files prepared for the log and for kernels.
+  tested on the board. The PC only reads a stick. The tablet supports normal
+  FAT32 filesystem writes on its card; raw sector writes remain limited to
+  files prepared for the log and for kernels.
 - **Memory:** the Rust allocators use the E820 map, the device tree or, on the
   tablet, a fixed map, and reserve kernel and device ranges.
 - **CPU state:** stage 2 of the PC enables A20; the pre-kernel relies on it. The
