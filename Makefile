@@ -42,6 +42,16 @@ MESSAGES_ELF = $(MESSAGES_DIR)/target/x86_64-unknown-none/release/messages
 MESSAGES_ENTRY = $(MESSAGES_DIR)/target/entry.o
 MESSAGES_RS_SOURCES = $(wildcard $(MESSAGES_DIR)/src/*.rs $(MESSAGES_DIR)/../sdk/src/*.rs)
 
+AUDIO_SERVICE_DIR = programs/audio-service
+AUDIO_SERVICE_ELF = $(AUDIO_SERVICE_DIR)/target/x86_64-unknown-none/release/audio-service
+AUDIO_SERVICE_ENTRY = $(AUDIO_SERVICE_DIR)/target/entry.o
+AUDIO_SERVICE_RS_SOURCES = $(wildcard $(AUDIO_SERVICE_DIR)/src/*.rs $(AUDIO_SERVICE_DIR)/../sdk/src/*.rs)
+
+AUDIO_TONE_DIR = programs/audio-tone
+AUDIO_TONE_ELF = $(AUDIO_TONE_DIR)/target/x86_64-unknown-none/release/audio-tone
+AUDIO_TONE_ENTRY = $(AUDIO_TONE_DIR)/target/entry.o
+AUDIO_TONE_RS_SOURCES = $(wildcard $(AUDIO_TONE_DIR)/src/*.rs $(AUDIO_TONE_DIR)/../sdk/src/*.rs)
+
 TESTMODULE_DIR = programs/testmodule
 TESTMODULE_ENTRY = $(TESTMODULE_DIR)/target/entry.o
 TESTMODULE_CURRENT = $(TESTMODULE_DIR)/target/x86_64-unknown-none/release/testmodule
@@ -302,6 +312,28 @@ $(MESSAGES_ENTRY): $(MESSAGES_DIR)/../sdk/src/entry.asm
 $(MESSAGES_ELF): $(MESSAGES_RS_SOURCES) $(MESSAGES_ENTRY) $(MESSAGES_DIR)/../sdk/linker.ld $(MESSAGES_DIR)/Cargo.toml $(MESSAGES_DIR)/.cargo/config.toml
 	rm -f $@
 	cd $(MESSAGES_DIR) && cargo build --release --locked
+
+.PHONY: audio-service_image
+audio-service_image: $(AUDIO_SERVICE_ELF)
+
+$(AUDIO_SERVICE_ENTRY): $(AUDIO_SERVICE_DIR)/../sdk/src/entry.asm
+	mkdir -p $(AUDIO_SERVICE_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(AUDIO_SERVICE_ELF): $(AUDIO_SERVICE_RS_SOURCES) $(AUDIO_SERVICE_ENTRY) $(AUDIO_SERVICE_DIR)/../sdk/linker.ld $(AUDIO_SERVICE_DIR)/Cargo.toml $(AUDIO_SERVICE_DIR)/Cargo.lock $(AUDIO_SERVICE_DIR)/.cargo/config.toml
+	rm -f $@
+	cd $(AUDIO_SERVICE_DIR) && cargo build --release --locked
+
+.PHONY: audio-tone_image
+audio-tone_image: $(AUDIO_TONE_ELF)
+
+$(AUDIO_TONE_ENTRY): $(AUDIO_TONE_DIR)/../sdk/src/entry.asm
+	mkdir -p $(AUDIO_TONE_DIR)/target
+	nasm -f elf64 $< -o $@
+
+$(AUDIO_TONE_ELF): $(AUDIO_TONE_RS_SOURCES) $(AUDIO_TONE_ENTRY) $(AUDIO_TONE_DIR)/../sdk/linker.ld $(AUDIO_TONE_DIR)/Cargo.toml $(AUDIO_TONE_DIR)/Cargo.lock $(AUDIO_TONE_DIR)/.cargo/config.toml
+	rm -f $@
+	cd $(AUDIO_TONE_DIR) && cargo build --release --locked
 
 .PHONY: testmodule_image
 testmodule_image: $(TESTMODULE_CURRENT) $(TESTMODULE_FALLBACK)
@@ -673,3 +705,7 @@ clean:
 	rm -f $(TASKMANAGER_ENTRY)
 	cd $(CONTROL_PANEL_DIR) && cargo clean
 	rm -f $(CONTROL_PANEL_ENTRY)
+	cd $(AUDIO_SERVICE_DIR) && cargo clean
+	rm -f $(AUDIO_SERVICE_ENTRY)
+	cd $(AUDIO_TONE_DIR) && cargo clean
+	rm -f $(AUDIO_TONE_ENTRY)

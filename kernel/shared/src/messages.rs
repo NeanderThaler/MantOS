@@ -11,6 +11,81 @@ use crate::process::Process;
 use crate::runtime::{self, Target};
 use crate::sched::EVENT_MESSAGE;
 
+const MAX_ASYNC_PENDING: usize = 256;
+
+#[cfg(test)]
+extern crate std;
+
+#[cfg(test)]
+std::thread_local! {
+    static TEST_WAIT_HOOK: std::cell::Cell<Option<fn(u64)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_wait_hook(hook: Option<fn(u64)>) {
+    TEST_WAIT_HOOK.with(|slot| slot.set(hook));
+}
+
+#[cfg(test)]
+fn run_test_wait_hook(number: u64) {
+    if let Some(hook) = TEST_WAIT_HOOK.with(|slot| slot.get()) {
+        hook(number);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn answer_request_for_test<T: Target>(number: u64, answer: &[u8]) {
+    locked::<T, _>(|messages| {
+        let mut service = messages.services;
+        let mut found: *mut Request = core::ptr::null_mut();
+        while !service.is_null() && found.is_null() {
+            found = messages.request(service, number).unwrap_or(core::ptr::null_mut());
+            service = unsafe { (*service).next };
+        }
+        assert!(!found.is_null());
+        let payload = Messages::payload::<T>(answer.len()).unwrap();
+        let old_payload = unsafe { (*found).payload };
+        let old_length = unsafe { (*found).length };
+        messages.unlink_service(found);
+        Messages::free_payload::<T>(old_payload, old_length);
+        if !answer.is_empty() {
+            unsafe {
+                core::ptr::copy_nonoverlapping(answer.as_ptr(), payload, answer.len());
+            }
+        }
+        unsafe {
+            (*found).payload = payload;
+            (*found).length = answer.len();
+            (*found).state = ANSWERED;
+            (*found).service = core::ptr::null_mut();
+        }
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn request_snapshot_for_test<T: Target>(number: u64) -> (u32, std::vec::Vec<u8>) {
+    locked::<T, _>(|messages| {
+        let mut service = messages.services;
+        let mut found: *mut Request = core::ptr::null_mut();
+        while !service.is_null() && found.is_null() {
+            found = messages.request(service, number).unwrap_or(core::ptr::null_mut());
+            service = unsafe { (*service).next };
+        }
+        assert!(!found.is_null());
+        let length = unsafe { (*found).length };
+        let payload = if length == 0 {
+            &[]
+        } else {
+            unsafe { core::slice::from_raw_parts((*found).payload, length) }
+        };
+        (
+            unsafe { (*found).caller },
+            std::vec::Vec::from(payload),
+        )
+    })
+}
+
 const QUEUED: u8 = 0;
 const RECEIVED: u8 = 1;
 const ANSWERED: u8 = 2;
@@ -103,6 +178,11 @@ struct Service {
     last: *mut Request,
 }
 
+struct KernelBuffers<'a> {
+    input: &'a [u8],
+    output_capacity: usize,
+}
+
 struct Request {
     next: *mut Request,
     caller_next: *mut Request,
@@ -118,6 +198,8 @@ struct Request {
     deadline: u64,
     share: *mut Handle,
     error: Error,
+    kernel: bool,
+    kernel_async: bool,
 }
 
 struct Shared {
@@ -556,6 +638,10 @@ impl Messages {
             let request = unsafe { (*service).first };
             self.unlink_service(request);
             unsafe { (*request).service = core::ptr::null_mut() };
+            if unsafe { (*request).kernel_async } {
+                self.remove_request::<T>(request);
+                continue;
+            }
             if unsafe { (*request).state } == FAILED {
                 self.remove_request::<T>(request);
             } else {
@@ -567,6 +653,9 @@ impl Messages {
                     (*request).error = Error::Ended;
                 }
             }
+        }
+        if crate::audio_broker::is_audio_service(unsafe { &(*service).name }) {
+            crate::audio::invalidate_service_streams::<T>();
         }
         Self::free::<T, Service>(service);
     }
@@ -670,6 +759,38 @@ impl Messages {
         owner: u32,
         service: *mut Service,
     ) -> Result<u64> {
+        self.enqueue_inner::<T>(call, owner, service, None)
+    }
+
+    fn enqueue_kernel<T: Target>(
+        &mut self,
+        name: [u8; 32],
+        owner: u32,
+        service: *mut Service,
+        buffers: KernelBuffers<'_>,
+        timeout: u64,
+    ) -> Result<u64> {
+        let call = Call {
+            name,
+            input: 0,
+            output: 0,
+            capacity: buffers.output_capacity as u64,
+            length: buffers.input.len() as u64,
+            timeout,
+            info: 0,
+            share: 0,
+            share_write: 0,
+        };
+        self.enqueue_inner::<T>(&call, owner, service, Some(buffers))
+    }
+
+    fn enqueue_inner<T: Target>(
+        &mut self,
+        call: &Call,
+        owner: u32,
+        service: *mut Service,
+        buffers: Option<KernelBuffers<'_>>,
+    ) -> Result<u64> {
         if self.pending::<T>(owner, service) >= MAX_PENDING {
             return Err(Error::Busy);
         }
@@ -710,6 +831,8 @@ impl Messages {
             },
             share,
             error: Error::InvalidArgument,
+            kernel: buffers.is_some(),
+            kernel_async: false,
         }) {
             Some(request) => request,
             None => {
@@ -728,7 +851,17 @@ impl Messages {
             (*request).payload = payload;
             (*request).length = length;
         }
-        if length != 0
+        if let Some(buffers) = buffers {
+            if buffers.input.len() != length {
+                self.remove_request::<T>(request);
+                return Err(Error::InvalidArgument);
+            }
+            if length != 0 {
+                unsafe {
+                    core::ptr::copy_nonoverlapping(buffers.input.as_ptr(), payload, length);
+                }
+            }
+        } else if length != 0
             && !T::copy_from_user(call.input, unsafe {
                 core::slice::from_raw_parts_mut(payload, length)
             })
@@ -750,6 +883,78 @@ impl Messages {
             (*service).last = request;
         }
         Ok(number)
+    }
+
+    fn async_pending(&self, service: *mut Service) -> usize {
+        let mut count = 0;
+        let mut request = unsafe { (*service).first };
+        while !request.is_null() {
+            if unsafe { (*request).kernel_async } {
+                count += 1;
+            }
+            request = unsafe { (*request).next };
+        }
+        count
+    }
+
+    /// Enqueues a kernel-owned request without linking it to the caller's
+    /// process. The service replies once and the kernel then frees it.
+    fn enqueue_async<T: Target>(
+        &mut self,
+        caller: u32,
+        service: *mut Service,
+        input: &[u8],
+    ) -> Result<()> {
+        if caller == 0 || input.len() > MAX_PAYLOAD {
+            return Err(Error::InvalidArgument);
+        }
+        if self.async_pending(service) >= MAX_ASYNC_PENDING {
+            return Err(Error::Busy);
+        }
+        let number = self.number(false).ok_or(Error::NoMemory)?;
+        let request = Self::allocate::<T, Request>(Request {
+            next: core::ptr::null_mut(),
+            caller_next: core::ptr::null_mut(),
+            service: core::ptr::null_mut(),
+            caller,
+            number,
+            state: QUEUED,
+            length: 0,
+            payload: core::ptr::null_mut(),
+            answer_capacity: 0,
+            answer_address: 0,
+            info_address: 0,
+            deadline: u64::MAX,
+            share: core::ptr::null_mut(),
+            error: Error::InvalidArgument,
+            kernel: true,
+            kernel_async: true,
+        })
+        .ok_or(Error::NoMemory)?;
+        let payload = match Self::payload::<T>(input.len()) {
+            Some(payload) => payload,
+            None => {
+                self.remove_request::<T>(request);
+                return Err(Error::NoMemory);
+            }
+        };
+        if !input.is_empty() {
+            unsafe {
+                core::ptr::copy_nonoverlapping(input.as_ptr(), payload, input.len());
+            }
+        }
+        unsafe {
+            (*request).payload = payload;
+            (*request).length = input.len();
+            (*request).service = service;
+            if (*service).last.is_null() {
+                (*service).first = request;
+            } else {
+                (*(*service).last).next = request;
+            }
+            (*service).last = request;
+        }
+        Ok(())
     }
 
     fn collect<T: Target>(&mut self, request: *mut Request) -> Result<i64> {
@@ -778,14 +983,57 @@ impl Messages {
             written?;
             return Err(Error::TooLong);
         }
-        if Self::write_info::<T>(unsafe { (*request).info_address }, &info).is_err()
-            || (length != 0
-                && !T::copy_to_user(unsafe { (*request).answer_address }, unsafe {
+        let info_written = Self::write_info::<T>(unsafe { (*request).info_address }, &info);
+        let copied = if unsafe { (*request).kernel } {
+            false
+        } else if info_written.is_err() {
+            false
+        } else {
+            length == 0
+                || T::copy_to_user(unsafe { (*request).answer_address }, unsafe {
                     core::slice::from_raw_parts((*request).payload, length)
-                }))
-        {
+                })
+        };
+        if info_written.is_err() || !copied {
             self.remove_request::<T>(request);
             return Err(Error::InvalidArgument);
+        }
+        let share = unsafe { (*request).share };
+        if !share.is_null() {
+            Self::link_handle::<T>(share);
+            unsafe { (*request).share = core::ptr::null_mut() };
+        }
+        self.remove_request::<T>(request);
+        Ok(length as i64)
+    }
+
+    fn collect_kernel<T: Target>(
+        &mut self,
+        request: *mut Request,
+        output: &mut [u8],
+    ) -> Result<i64> {
+        if !unsafe { (*request).kernel } {
+            self.remove_request::<T>(request);
+            return Err(Error::InvalidArgument);
+        }
+        let state = unsafe { (*request).state };
+        if state == FAILED {
+            let error = unsafe { (*request).error };
+            self.remove_request::<T>(request);
+            return Err(error);
+        }
+        if state != ANSWERED {
+            return Err(Error::Timeout);
+        }
+        let length = unsafe { (*request).length };
+        if length > output.len() {
+            self.remove_request::<T>(request);
+            return Err(Error::TooLong);
+        }
+        if length != 0 {
+            unsafe {
+                core::ptr::copy_nonoverlapping((*request).payload, output.as_mut_ptr(), length);
+            }
         }
         let share = unsafe { (*request).share };
         if !share.is_null() {
@@ -1156,6 +1404,9 @@ pub fn register<T: Target>(address: u64) -> i64 {
         Ok(name) => name,
         Err(error) => return error as i64,
     };
+    if crate::audio_broker::is_audio_service(&name) {
+        return Error::InvalidArgument as i64;
+    }
     let owner = T::current_id();
     let result = locked::<T, _>(|messages| {
         if crate::modules::configured(&name)
@@ -1270,6 +1521,9 @@ pub fn call_service<T: Target>(address: u64) -> i64 {
     if copy::<T, _>(address, &mut call).is_err() || Messages::name(&call.name).is_err() {
         return Error::InvalidArgument as i64;
     }
+    if crate::audio_broker::is_audio_service(&call.name) {
+        return Error::InvalidArgument as i64;
+    }
     let owner = T::current_id();
     let number = locked::<T, _>(|messages| {
         let service = messages
@@ -1299,6 +1553,123 @@ pub fn call_service<T: Target>(address: u64) -> i64 {
             None
         })
     })
+}
+
+/// Calls a named service with kernel buffers. The caller PID is taken from the
+/// current process, never from the message bytes. The wait never holds the
+/// message lock.
+pub fn call_kernel<T: Target>(
+    name: &str,
+    input: &[u8],
+    output: &mut [u8],
+    timeout: u64,
+) -> Result<usize> {
+    let name = kernel_service_name(name)?;
+    if input.len() > MAX_PAYLOAD
+        || output.len() > MAX_PAYLOAD
+        || timeout == u64::MAX
+        || T::current_process().is_none()
+        || T::current_id() == 0
+    {
+        return Err(Error::InvalidArgument);
+    }
+    let owner = T::current_id();
+    let call = Call {
+        name,
+        ..Call::default()
+    };
+    let number = locked::<T, _>(|messages| {
+        let service = messages
+            .service(&Messages::name(&call.name)?, None)
+            .ok_or(Error::NoService)?;
+        messages.enqueue_kernel::<T>(
+            call.name,
+            owner,
+            service,
+            KernelBuffers {
+                input,
+                output_capacity: output.len(),
+            },
+            timeout,
+        )
+    });
+    let number = match number {
+        Ok(number) => number,
+        Err(error) => return Err(error),
+    };
+    T::notify(EVENT_MESSAGE);
+    #[cfg(test)]
+    run_test_wait_hook(number);
+    let result = wait::<T>(timeout, || {
+        locked::<T, _>(|messages| {
+            let request = match messages.caller_request::<T>(owner, number) {
+                Some(request) => request,
+                None => return Some(Err(Error::Ended)),
+            };
+            let state = unsafe { (*request).state };
+            if state == ANSWERED || state == FAILED {
+                return Some(messages.collect_kernel::<T>(request, output));
+            }
+            if T::now() >= unsafe { (*request).deadline } {
+                messages.abandon::<T>(request, Error::Timeout);
+                return Some(Err(Error::Timeout));
+            }
+            None
+        })
+    });
+    crate::message_abi::result(result).map(|length| length as usize)
+}
+
+/// Returns the owner of an active named service.
+pub fn service_owner<T: Target>(text: &str) -> Option<u32> {
+    let name = kernel_service_name(text).ok()?;
+    let name = Messages::name(&name).ok()?;
+    locked::<T, _>(|messages| {
+        messages
+            .service(name, None)
+            .map(|service| unsafe { (*service).owner })
+    })
+}
+
+/// Whether an active named service can receive kernel-originated calls.
+pub fn service_available<T: Target>(text: &str) -> bool {
+    let Ok(name) = kernel_service_name(text) else {
+        return false;
+    };
+    locked::<T, _>(|messages| {
+        messages
+            .service(&Messages::name(&name).unwrap(), None)
+            .is_some()
+    })
+}
+
+fn kernel_service_name(text: &str) -> Result<[u8; 32]> {
+    let bytes = text.as_bytes();
+    if bytes.is_empty() || bytes.len() > MAX_NAME {
+        return Err(Error::InvalidArgument);
+    }
+    let mut name = [0; 32];
+    name[..bytes.len()].copy_from_slice(bytes);
+    Messages::name(&name)?;
+    Ok(name)
+}
+
+/// Queues a kernel-originated request without waiting for its reply.
+pub fn enqueue_async<T: Target>(text: &str, caller: u32, input: &[u8]) -> Result<()> {
+    let name = kernel_service_name(text)?;
+    if caller == 0 || input.len() > MAX_PAYLOAD {
+        return Err(Error::InvalidArgument);
+    }
+    let result = locked::<T, _>(|messages| {
+        let service = messages
+            .service(&Messages::name(&name)?, None)
+            .ok_or(Error::NoService)?;
+        messages.enqueue_async::<T>(caller, service, input)
+    });
+    if result.is_ok() {
+        T::notify(EVENT_MESSAGE);
+    }
+    result
 }
 
 pub fn receive_service<T: Target>(address: u64) -> i64 {
@@ -1394,13 +1765,21 @@ pub fn reply_service<T: Target>(address: u64) -> i64 {
             return Err(Error::InvalidArgument);
         }
         if T::now() >= unsafe { (*request).deadline } {
-            messages.unlink_service(request);
-            unsafe {
-                (*request).service = core::ptr::null_mut();
-                (*request).state = FAILED;
-                (*request).error = Error::Timeout;
+            if unsafe { (*request).kernel_async } {
+                messages.remove_request::<T>(request);
+            } else {
+                messages.unlink_service(request);
+                unsafe {
+                    (*request).service = core::ptr::null_mut();
+                    (*request).state = FAILED;
+                    (*request).error = Error::Timeout;
+                }
             }
             return Err(Error::Timeout);
+        }
+        if unsafe { (*request).kernel_async } {
+            messages.remove_request::<T>(request);
+            return Ok(());
         }
         let length = call.length as usize;
         if length > unsafe { (*request).answer_capacity } {
