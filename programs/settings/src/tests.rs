@@ -93,15 +93,11 @@ fn query_keeps_prefix_matching_and_catalog_order() {
 }
 
 #[test]
-fn the_usb_settings_share_one_file() {
+fn only_the_usb_driver_toggle_is_exposed() {
     let mut memory = Memory::default();
-    change(&mut memory, &[("usb.write", Some("on"))]).unwrap();
+    assert!(query("usb.").map(|setting| setting.name).eq(["usb.driver"]));
+    assert!(change(&mut memory, &[("usb.write", Some("off"))]).is_err());
     change(&mut memory, &[("usb.driver", Some("off"))]).unwrap();
-    assert_eq!(memory.get("usb.write").as_deref(), Some("on"));
-    assert_eq!(memory.get("usb.driver").as_deref(), Some("off"));
-    change(&mut memory, &[("usb.write", None)]).unwrap();
-    // Without it the default counts, and the other value stays.
-    assert_eq!(memory.get("usb.write"), None);
     assert_eq!(memory.get("usb.driver").as_deref(), Some("off"));
 }
 

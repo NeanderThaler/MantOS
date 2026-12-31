@@ -2,6 +2,7 @@
 
 pub mod audio;
 pub mod audio_abi;
+pub mod audio_broker;
 pub mod block;
 pub mod blocks;
 pub mod boot;
