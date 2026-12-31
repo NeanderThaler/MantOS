@@ -7,13 +7,20 @@ edition = "2021"
 name = "fetch"
 path = "src/main.rs"
 
-[features]
-default = ["alloc"]
-alloc = ["mantos-sdk/alloc"]
-
 [dependencies]
+rustls = { version = "=0.23.49", default-features = false, features = ["std"] }
+rustls-pure = "=0.15.6"
+rustls-pemfile = "=2.2.0"
+getrandom = { version = "=0.4.4", default-features = false }
+
+[target.'cfg(target_os = "mantos")'.dependencies]
 mantos-sdk = { path = "../sdk" }
 
 [profile.release]
-panic = "abort"
-opt-level = 2
+panic = "unwind"
+opt-level = 1
+lto = false
+codegen-units = 1
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("mantos"))'] }
