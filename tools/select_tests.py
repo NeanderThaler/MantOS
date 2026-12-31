@@ -86,6 +86,9 @@ def _for_path(path):
             groups.add(PC_HTTP if program == "fetch" else PC_REGRESSION)
         if program in PI_PROGRAMS:
             groups |= {PI_BUILD, PI_SYSTEM}
+        # The optional ARM HTTP trial builds fetch separately from normal images.
+        if program == "fetch":
+            groups.add(PI_BUILD)
         if program in TABLET_PROGRAMS:
             groups.add(PI_BUILD)
         return groups
