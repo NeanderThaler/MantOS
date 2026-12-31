@@ -1,8 +1,44 @@
+use std::format;
 use std::io;
 use std::net::{Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
-use std::string::String;
+use std::string::{String, ToString};
 use std::time::Duration;
 use std::vec::Vec;
+
+#[doc(hidden)]
+pub use getrandom as __getrandom;
+
+/// Fills random bytes from MantOS's hardware-only SDK source.
+#[cfg(target_os = "mantos")]
+pub fn fill_random(output: &mut [u8]) -> core::result::Result<(), getrandom::Error> {
+    for part in output.chunks_mut(256) {
+        if !crate::secure_random(part) {
+            return Err(getrandom::Error::UNSUPPORTED);
+        }
+    }
+    Ok(())
+}
+
+/// Defines getrandom's custom backend in the final MantOS binary.
+///
+/// Invoke this macro once in a binary that enables `std-https` and uses HTTPS.
+#[macro_export]
+macro_rules! mantos_https_random_backend {
+    () => {
+        #[cfg(target_os = "mantos")]
+        #[no_mangle]
+        unsafe extern "Rust" fn __getrandom_v03_custom(
+            dest: *mut u8,
+            len: usize,
+        ) -> core::result::Result<(), $crate::https::__getrandom::Error> {
+            let output = unsafe {
+                core::ptr::write_bytes(dest, 0, len);
+                core::slice::from_raw_parts_mut(dest, len)
+            };
+            $crate::https::fill_random(output)
+        }
+    };
+}
 
 const HEADER_LIMIT: usize = 8192;
 const MAX_REDIRECTS: usize = 5;
@@ -411,8 +447,8 @@ fn request(url: &Url) -> String {
 fn resolve(url: &Url, ipv6_only: bool) -> Result<Vec<SocketAddr>> {
     #[cfg(target_os = "mantos")]
     if ipv6_only && !url.host.starts_with('[') {
-        let mut addresses = [Ipv6Addr::UNSPECIFIED; mantos_sdk::dns::MAX_ADDRESSES];
-        let count = mantos_sdk::dns::resolve6(url.connect_host(), &mut addresses)
+        let mut addresses = [Ipv6Addr::UNSPECIFIED; crate::dns::MAX_ADDRESSES];
+        let count = crate::dns::resolve6(url.connect_host(), &mut addresses)
             .map_err(|error| Error::resolve(error.message()))?;
         return Ok(addresses[..count]
             .iter()
@@ -486,9 +522,9 @@ fn run(
     progress: &mut dyn FnMut(usize, Option<u64>),
 ) -> Result<(Response, Vec<u8>)> {
     if url.secure {
-        let config = crate::tls::config()?;
+        let config = crate::https_tls::config()?;
         let tcp = connect(url, ipv6_only)?;
-        let mut connection = crate::tls::wrap(tcp, url, config)?;
+        let mut connection = crate::https_tls::wrap(tcp, url, config)?;
         exchange(&mut connection, url, limit, progress)
     } else {
         let mut connection = connect(url, ipv6_only)?;
@@ -496,6 +532,19 @@ fn run(
     }
 }
 
+/// Loads an HTTP or HTTPS resource and follows up to five redirects.
+///
+/// The response body is decoded and limited to `limit` bytes. `progress` receives
+/// the number of bytes read and, when known, the expected final length.
+pub fn get(
+    text: &str,
+    limit: usize,
+    progress: impl FnMut(usize, Option<u64>),
+) -> Result<(Response, Vec<u8>)> {
+    get_with_family(text, limit, false, progress)
+}
+
+/// Like [`get`], but with `ipv6_only` requesting AAAA-only resolution on MantOS.
 pub fn get_with_family(
     text: &str,
     limit: usize,
