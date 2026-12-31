@@ -73,13 +73,11 @@ pub fn keyboard_layout(text: &str) -> Option<Layout> {
 pub struct Usb {
     /// Whether it drives its USB 3 controller itself.
     pub driver: bool,
-    /// Whether a USB stick may be written to.
-    pub write: bool,
 }
 
 impl Default for Usb {
     fn default() -> Self {
-        Self { driver: true, write: false }
+        Self { driver: true }
     }
 }
 
@@ -88,6 +86,11 @@ pub fn usb(text: &str) -> Option<Usb> {
     let mut usb = Usb::default();
     let mut found = false;
     yaml::read(text, &mut |path, value| {
+        // Ignore the retired key so an old file cannot override `driver: off`.
+        if path == ["write"] && matches!(value, Value::Text(_)) {
+            found = true;
+            return true;
+        }
         let on = match value {
             Value::Text("on") => true,
             Value::Text("off") => false,
@@ -95,7 +98,6 @@ pub fn usb(text: &str) -> Option<Usb> {
         };
         match path {
             ["driver"] => usb.driver = on,
-            ["write"] => usb.write = on,
             _ => return false,
         }
         found = true;
@@ -244,12 +246,13 @@ mod tests {
     }
 
     #[test]
-    fn usb_is_driven_and_not_written_to_by_default() {
-        let usb_of = |driver, write| Some(Usb { driver, write });
-        assert_eq!(usb("driver: on\n"), usb_of(true, false));
-        assert_eq!(usb("# no\ndriver: off"), usb_of(false, false));
-        assert_eq!(usb("write: on"), usb_of(true, true));
-        assert_eq!(usb("driver: off\nwrite: on"), usb_of(false, true));
+    fn usb_driver_toggle_survives_ignored_old_settings() {
+        assert!(Usb::default().driver);
+        let usb_of = |driver| Some(Usb { driver });
+        assert_eq!(usb("driver: on\n"), usb_of(true));
+        assert_eq!(usb("# no\ndriver: off"), usb_of(false));
+        assert_eq!(usb("write: off"), usb_of(true));
+        assert_eq!(usb("driver: off\nwrite: on"), usb_of(false));
         for text in ["", "driver:", "driver: yes", "driver: on\nother: on"] {
             assert_eq!(usb(text), None, "{text}");
         }

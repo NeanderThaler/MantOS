@@ -1,4 +1,4 @@
-//! A USB stick with exactly one FAT32 MBR partition.
+//! A bounded FAT32 partition on a USB stick.
 //!
 //! FAT32 uses absolute device LBAs. This wrapper keeps those LBAs, but allows
 //! access only to the selected partition after the MBR has been checked.
@@ -117,6 +117,26 @@ impl<'a, B: BlockDevice> UsbVolume<'a, B> {
         if entries.next().is_some() || !partition.is_fat32() {
             return Err(UsbVolumeError::NotSinglePartition);
         }
+        Self::mount_at_generation(device, state, partition, generation)
+    }
+
+    /// Mounts one FAT32 entry obtained from a checked MBR on this attachment.
+    pub fn mount_partition(
+        device: B,
+        state: &'a Generation,
+        partition: Partition,
+    ) -> Result<Fat32<Self>, UsbVolumeError> {
+        let generation = state.generation().ok_or(UsbVolumeError::Removed)?;
+        partition.require_fat32()?;
+        Self::mount_at_generation(device, state, partition, generation)
+    }
+
+    fn mount_at_generation(
+        device: B,
+        state: &'a Generation,
+        partition: Partition,
+        generation: u32,
+    ) -> Result<Fat32<Self>, UsbVolumeError> {
         let volume = Self {
             device,
             partition,
