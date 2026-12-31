@@ -1,6 +1,6 @@
 # Settings
 
-The settings of MantOS are YAML files in `/MantOS/conf`. All of them are optional: without a file, or after an error in it, MantOS uses the defaults.
+The settings of MantOS are YAML files in `/MantOS/conf`. All of them are optional: without a file, or after an error in it, MantOS uses the defaults. The hardware-independent parsers and configuration records are shared by the kernel and user programs through `mantos-abi`; the settings program does not depend on kernel implementation files.
 
 | File | Used by | Read |
 | --- | --- | --- |

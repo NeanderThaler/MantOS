@@ -2,7 +2,7 @@
 
 use core::fmt;
 
-use mantos_core::yaml::{self, Value};
+use mantos_abi::yaml::{self, Value};
 
 use crate::table::items;
 
