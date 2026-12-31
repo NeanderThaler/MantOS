@@ -1,6 +1,6 @@
 #![no_std]
 
-#[cfg(test)]
+#[cfg(any(test, feature = "std-https"))]
 extern crate std;
 #[cfg(any(test, feature = "alloc"))]
 extern crate alloc;
@@ -261,6 +261,12 @@ mod abi;
 pub mod dns;
 #[cfg(any(test, feature = "alloc"))]
 pub mod http;
+#[cfg(feature = "std-https")]
+pub mod fetch;
+#[cfg(feature = "std-https")]
+pub mod https;
+#[cfg(feature = "std-https")]
+mod https_tls;
 pub mod service;
 pub mod module;
 pub mod tcp;

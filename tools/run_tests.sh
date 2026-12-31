@@ -167,7 +167,21 @@ run_pc_build() {
     done
 }
 
+arm_fetch_build() {
+    # Build only the optional std binary, without configuring the Wi-Fi trial image.
+    python3 -c '
+import os
+import runpy
+from pathlib import Path
+
+build = runpy.run_path("kernel/arm/rust/build.py")
+directory = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "kernel"
+build["build_fetch"](directory)
+'
+}
+
 run_pi_build() {
+    run_item pi-build/fetch arm_fetch_build
     run_item pi-build/system python3 kernel/arm/rust/build.py --system
     run_item pi-build/selftest python3 kernel/arm/rust/build.py --selftest
     # The tablet shares the code of the ARM kernel.
