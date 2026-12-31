@@ -1,6 +1,7 @@
 //! The PC `/usb` namespace, published after all boot-time probes finish.
 
 use core::fmt::{self, Write};
+use core::mem::MaybeUninit;
 use mantos_core::files::{FileError, FileSystem, FOLDER_END};
 use mantos_core::partition::MBR_PARTITION_COUNT;
 
@@ -37,8 +38,25 @@ pub(super) struct Mounts<F, const N: usize> {
 }
 
 impl<F, const N: usize> Mounts<F, N> {
-    pub const fn new() -> Self {
+    #[cfg(test)]
+    fn new() -> Self {
         Self { volumes: [const { [const { None }; MBR_PARTITION_COUNT] }; N], legacy: None }
+    }
+
+    /// Initialize zero-file storage in place, without putting the table in the
+    /// boot image or constructing a full table on the kernel stack.
+    pub fn initialize(storage: &mut MaybeUninit<Self>) -> &mut Self {
+        let table = storage.as_mut_ptr();
+        // SAFETY: Both fields, including every array entry, are initialized
+        // before forming a reference. No existing table is overwritten.
+        unsafe {
+            let entries = core::ptr::addr_of_mut!((*table).volumes).cast::<Option<Volume<F>>>();
+            for index in 0..N * MBR_PARTITION_COUNT {
+                entries.add(index).write(None);
+            }
+            core::ptr::addr_of_mut!((*table).legacy).write(None);
+            storage.assume_init_mut()
+        }
     }
 
     pub fn insert(&mut self, disk: usize, port: u32, slot: usize, single: bool, files: F) {

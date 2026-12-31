@@ -4,6 +4,7 @@
 //! while the other programs wait.
 
 use core::fmt::Write;
+use core::mem::MaybeUninit;
 use core::ptr::addr_of_mut;
 
 use mantos_core::block::{validate_sectors, BlockDevice, BlockError, Sector};
@@ -154,7 +155,7 @@ impl BlockDevice for UsbDisk {
 }
 
 type Files = Fat32<UsbVolume<'static, UsbDisk>>;
-static mut FILES: Mounts<Files, { xhci::MAX_SLOTS }> = Mounts::new();
+static mut FILES: MaybeUninit<Mounts<Files, { xhci::MAX_SLOTS }>> = MaybeUninit::uninit();
 
 fn probe(index: usize, port: u32, interface: u8, mounts: &mut Mounts<Files, { xhci::MAX_SLOTS }>) {
     let slot = index as u32 + 1;
@@ -195,7 +196,7 @@ fn probe(index: usize, port: u32, interface: u8, mounts: &mut Mounts<Files, { xh
 
 /// Called once, before the namespace is published. Later accesses go through the filesystem guard.
 pub fn mount(disks: [Option<(u32, u8)>; xhci::MAX_SLOTS]) {
-    let mounts = unsafe { &mut *addr_of_mut!(FILES) };
+    let mounts = Mounts::initialize(unsafe { &mut *addr_of_mut!(FILES) });
     for (index, disk) in disks.into_iter().enumerate() {
         if let Some((port, interface)) = disk {
             probe(index, port, interface, mounts);
