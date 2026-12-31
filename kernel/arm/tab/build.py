@@ -39,15 +39,17 @@ def pack(out, name, run, elf):
     return path
 
 
-def assemble(out, name, run, hang):
+def assemble(out, name, run, hang=False, emmc_snapshot=False, emmc_status_rca=0):
     obj, elf = (out / (name + suffix) for suffix in (".o", ".elf"))
-    assemble_object(obj, run, HANG=int(hang))
+    assemble_object(obj, run, HANG=int(hang), EMMC_SNAPSHOT=int(emmc_snapshot),
+                    EMMC_STATUS_RCA=emmc_status_rca)
     subprocess.run([PREFIX + "ld", "-n", "-Ttext", hex(LOAD_ADDRESS), "-e", "_start",
                     "-o", elf, obj], check=True)
     return pack(out, name, run, elf)
 
 
-def kernel_image(out, run, binary, name):
+def kernel_image(out, run, binary, name, emmc_lba0=False, bootstrap_plan=None, bootstrap_payload=False,
+                 default_runtime=False, default_loader=False, runtime_trial=False):
     """A kernel binary of the ARM port with the tablet's drivers and the Pi's programs."""
     spec = importlib.util.spec_from_file_location("pi_build", RUST / "build.py")
     pi = importlib.util.module_from_spec(spec)
@@ -55,13 +57,46 @@ def kernel_image(out, run, binary, name):
     pi.build_programs(out, "dhcp", None, None, [], tablet=True,
                       extra=("desktop", "calculator", "explorer", "notepad", "wifi", "taskmanager", "control-panel"))
     entry = out / "entry.o"
-    assemble_object(entry, run, KERNEL=1)
+    bootstrap = bootstrap_plan is not None
+    diagnostic_exit = bootstrap or bootstrap_payload or runtime_trial
+    assemble_object(entry, run, KERNEL=1, EMMC_LBA0=int(emmc_lba0),
+                    EMMC_STATUS_RCA=int(emmc_lba0),
+                    EMMC_EXIT=int(diagnostic_exit), EMMC_KEYS=int(diagnostic_exit),
+                    EMMC_BOOTSTRAP=int(bootstrap), EMMC_DEFAULT=int(default_loader or default_runtime),
+                    EMMC_RUNTIME_TRIAL=int(runtime_trial))
     target = out / "cargo"
+    env = os.environ | {"MANTOS_TAB_ENTRY": str(entry)}
+    env.pop("MANTOS_TAB_EMMC_LBA0", None)
+    env.pop("MANTOS_TAB_BOOTSTRAP_PLAN", None)
+    features = "tab"
+    if emmc_lba0:
+        env.update(MANTOS_TAB_EMMC_LBA0="1", MANTOS_TAB_SECONDS="0",
+                   MANTOS_TAB_IDLE_SECONDS="0")
+    if bootstrap or bootstrap_payload:
+        env.pop("MANTOS_TAB_EMMC_LBA0", None)
+        env.pop("MANTOS_WIFI_FIRMWARE", None)
+        features = "emmc-bootstrap-payload"
+        if bootstrap:
+            features = "emmc-bootstrap-loader"
+            env["MANTOS_TAB_BOOTSTRAP_PLAN"] = str(bootstrap_plan)
+    if default_runtime:
+        features = "emmc-default-runtime"
+        env["MANTOS_TAB_SECONDS"] = "0"
+        env["MANTOS_TAB_IDLE_SECONDS"] = "0"
+    if default_loader:
+        features = "emmc-default-loader"
+    if runtime_trial:
+        env.pop("MANTOS_WIFI_FIRMWARE", None)
+        env.pop("MANTOS_TAB_CRASH", None)
+        features = "emmc-runtime-trial-loader" if bootstrap else "emmc-runtime-trial-payload"
+        env["MANTOS_TAB_SECONDS"] = "10"
+        env["MANTOS_TAB_IDLE_SECONDS"] = "0"
     subprocess.run([
         "cargo", "+" + pi.NIGHTLY, "build", "--release", "--locked", "--target", TARGET,
-        "--manifest-path", RUST / "Cargo.toml", "--target-dir", target, "-Zbuild-std=core",
-        "--features", "tab", "--bin", binary,
-    ], check=True, env=os.environ | {"MANTOS_TAB_ENTRY": str(entry)})
+        "--manifest-path", RUST / "Cargo.toml", "--target-dir", target,
+        "-Zbuild-std=core",
+        "--features", features, "--bin", binary,
+    ], check=True, env=env)
     return pack(out, name, run, target / TARGET / "release" / binary)
 
 
@@ -107,6 +142,16 @@ def main():
     kind = parser.add_mutually_exclusive_group()
     kind.add_argument("--selftest", action="store_true")
     kind.add_argument("--system", action="store_true")
+    kind.add_argument("--emmc-snapshot-sm-t805", action="store_true",
+                      help="SM-T805 only: sample inherited eMMC host registers, then restart")
+    kind.add_argument("--emmc-status-sm-t805", type=lambda value: int(value, 0), metavar="RCA",
+                      help="SM-T805 only: send one CMD13 using a verified bootloader RCA, then restart")
+    kind.add_argument("--emmc-bootstrap-sm-t805", type=pathlib.Path, metavar="PRIVATE_PLAN",
+                      help="SM-T805 RECOVERY only: read-only internal loader and acceptance payload")
+    kind.add_argument("--emmc-default-candidate-sm-t805", type=pathlib.Path, metavar="PRIVATE_PLAN",
+                      help="offline candidate only: persistent runtime and pinned read-only loader")
+    kind.add_argument("--emmc-runtime-trial-sm-t805", type=pathlib.Path, metavar="PRIVATE_PLAN",
+                      help="RECOVERY only: pinned runtime acceptance with bounded return")
     parser.add_argument("--crash", choices=("fault", "panic"),
                         help="with --system: fail on purpose after 5 seconds")
     parser.add_argument("--wifi", type=pathlib.Path,
@@ -131,6 +176,25 @@ def main():
     parser.add_argument("--repaint-timing", action="store_true",
                         help="with --system: measure full desktop repaints")
     args = parser.parse_args()
+    if args.emmc_status_sm_t805 is not None and not 1 <= args.emmc_status_sm_t805 <= 0xffff:
+        parser.error("--emmc-status-sm-t805 needs a verified, nonzero 16-bit RCA")
+    default_candidate = args.emmc_default_candidate_sm_t805 is not None
+    runtime_trial = args.emmc_runtime_trial_sm_t805 is not None
+    bootstrap_plan = args.emmc_runtime_trial_sm_t805 or args.emmc_default_candidate_sm_t805 or args.emmc_bootstrap_sm_t805
+    if bootstrap_plan:
+        if not bootstrap_plan.is_file() or bootstrap_plan.stat().st_size != 96:
+            parser.error("expected a 96-byte private bootstrap plan")
+        if args.out.exists():
+            parser.error("bootstrap needs a new private --out directory")
+        if not default_candidate and (args.env or args.wifi or args.mac):
+            parser.error("bootstrap diagnostics do not accept network options")
+        if default_candidate and (args.env or args.mac) and not args.wifi:
+            parser.error("default runtime network options need --wifi")
+        if default_candidate and args.wifi:
+            for name in ("bcmdhd_sta.bin", "nvram_net.txt_4354_a1"):
+                if not (args.wifi / name).is_file():
+                    parser.error(f"--wifi is missing {name}")
+        os.umask(0o077)
     args.out.mkdir(parents=True, exist_ok=True)
     out = args.out.resolve()
     if args.wifi:
@@ -160,6 +224,30 @@ def main():
     elif args.system:
         name = "tab-system" + (f"-{args.crash}" if args.crash else "")
         paths = [kernel_image(out, args.run_id, "mantos-tablet", name)]
+    elif bootstrap_plan:
+        if default_candidate or runtime_trial:
+            prefix = "tab-emmc-runtime-trial" if runtime_trial else "tab-emmc-default"
+            runtime = kernel_image(out, args.run_id, "mantos-tablet", prefix + "-runtime",
+                                   default_runtime=default_candidate, runtime_trial=runtime_trial)
+            payload = runtime.read_bytes()
+            if len(payload) > (3 << 20) - 4096:
+                parser.error("default runtime does not fit the reload stage")
+            pinned = out / "default-private-plan.bin"
+            pinned.write_bytes(bootstrap_plan.read_bytes() + hashlib.sha256(payload).digest())
+            loader = kernel_image(out, args.run_id, "mantos-tablet", prefix + "-loader",
+                                  emmc_lba0=True, bootstrap_plan=pinned, default_loader=default_candidate,
+                                  runtime_trial=runtime_trial)
+            paths = [loader, runtime]
+        else:
+            paths = [kernel_image(out, args.run_id, "mantos-tablet", "tab-emmc-bootstrap",
+                              emmc_lba0=True, bootstrap_plan=bootstrap_plan.resolve()),
+                 kernel_image(out, args.run_id, "mantos-tablet", "tab-emmc-acceptance",
+                              bootstrap_payload=True)]
+    elif args.emmc_snapshot_sm_t805:
+        paths = [assemble(out, "tab-emmc-snapshot", args.run_id, emmc_snapshot=True)]
+    elif args.emmc_status_sm_t805 is not None:
+        paths = [assemble(out, "tab-emmc-status", args.run_id,
+                          emmc_status_rca=args.emmc_status_sm_t805)]
     else:
         paths = [assemble(args.out, name, args.run_id, hang)
                  for name, hang in (("probe", False), ("probe-hang", True))]

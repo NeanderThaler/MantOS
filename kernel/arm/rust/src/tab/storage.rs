@@ -1,9 +1,10 @@
 //! The microSD card: its files in `/sd`, where programs can also start, and a
-//! copy of the kernel log in the prepared file `mantos/log.txt` on it.
+//! copy of the kernel log in `mantos/log.txt` on it.
 //!
-//! The card is only read, except for the sectors of that file and of the
-//! prepared kernel files (see [`mantos_core::log_file`] and [`card_files`]). The internal eMMC is not touched. A card which is
-//! missing, unreadable or removed leaves MantOS running without `/sd`.
+//! FAT32 files can be read and written normally. Raw sector writes remain
+//! restricted to the prepared log and kernel files; the internal eMMC is not
+//! touched. A card which is missing, unreadable or removed leaves MantOS
+//! running without `/sd`.
 
 use core::fmt::Write;
 use core::ptr::addr_of_mut;
@@ -108,12 +109,25 @@ struct Storage {
     volume: Volume<LogOnly<Reported>>,
     log: Option<LogFile>,
     /// The sectors of the kernel files, if all of them were prepared.
-    kernel: Option<&'static [Runs; 5]>,
+    kernel: Option<[Runs; 5]>,
+}
+
+impl Storage {
+    /// Filesystem updates can move file data and change the FAT. Refresh the
+    /// prepared log and kernel mappings before any later raw write uses them.
+    fn refresh_special_files(&mut self) {
+        if self.log.is_none() && self.kernel.is_none() {
+            return;
+        }
+        self.volume.device_mut().reset_writes();
+        self.log = open_log(&mut self.volume);
+        // SAFETY: The caller holds the card lock and no other thread can access
+        // the static kernel-file table.
+        self.kernel = unsafe { open_kernel_files(&mut self.volume) };
+    }
 }
 
 static mut STORAGE: Option<Storage> = None;
-/// Not on the boot stack, which the tables of five files would fill.
-static mut KERNEL_FILES: [Runs; 5] = [Runs::EMPTY; 5];
 /// Set while the card is in use, so that a crash inside does not use it again.
 static BUSY: AtomicBool = AtomicBool::new(false);
 
@@ -132,6 +146,17 @@ fn with<R>(operation: impl FnOnce(&mut Storage) -> R) -> Option<R> {
 
 /// The card's files, as programs see them in `/sd`.
 struct Files;
+
+impl Files {
+    fn change(&mut self, operation: impl FnOnce(&mut Storage) -> bool) -> bool {
+        with(|storage| {
+            let changed = operation(storage);
+            storage.refresh_special_files();
+            changed
+        })
+        .unwrap_or(false)
+    }
+}
 
 impl FileSystem for Files {
     fn list(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool)) -> bool {
@@ -191,8 +216,43 @@ impl FileSystem for Files {
         with(|storage| storage.volume.file_time(path))?
     }
 
-    fn write(&mut self, _: &str, _: &[u8]) -> bool {
-        false
+    fn write(&mut self, path: &str, input: &[u8]) -> bool {
+        self.change(|storage| storage.volume.write(path, input))
+    }
+
+    fn append(&mut self, path: &str, input: &[u8]) -> bool {
+        self.change(|storage| storage.volume.append(path, input))
+    }
+
+    fn write_at(&mut self, path: &str, offset: u64, input: &[u8]) -> bool {
+        self.change(|storage| storage.volume.write_at(path, offset, input))
+    }
+
+    fn set_time(&mut self, time: u64) {
+        let _ = with(|storage| {
+            storage.volume.set_time(time);
+            storage.refresh_special_files();
+        });
+    }
+
+    fn identity(&mut self, path: &str) -> Option<u64> {
+        with(|storage| storage.volume.identity(path))?
+    }
+
+    fn delete(&mut self, path: &str) -> bool {
+        self.change(|storage| storage.volume.delete(path))
+    }
+
+    fn create_directory(&mut self, path: &str) -> bool {
+        self.change(|storage| storage.volume.create_directory(path))
+    }
+
+    fn rename(&mut self, from: &str, to: &str) -> bool {
+        self.change(|storage| storage.volume.rename(from, to))
+    }
+
+    fn set_length(&mut self, path: &str, length: u64) -> bool {
+        self.change(|storage| storage.volume.set_length(path, length))
     }
 
     fn is_file(&mut self, path: &str) -> bool {
@@ -368,10 +428,11 @@ fn open_log(volume: &mut Volume<LogOnly<Reported>>) -> Option<LogFile> {
 ///
 /// # Safety
 /// Call once, before the first thread runs.
-unsafe fn open_kernel_files(
-    volume: &mut Volume<LogOnly<Reported>>,
-) -> Option<&'static [Runs; 5]> {
-    // SAFETY: Only this one call uses the tables until it returns them.
+unsafe fn open_kernel_files(volume: &mut Volume<LogOnly<Reported>>) -> Option<[Runs; 5]> {
+    // Keep the table off the boot stack. The returned array is a copy, so a
+    // later refresh cannot invalidate a reference held by `Storage`.
+    static mut KERNEL_FILES: [Runs; 5] = [Runs::EMPTY; 5];
+    // SAFETY: Only this one call uses the table until it returns a copy.
     let files = unsafe { &mut *addr_of_mut!(KERNEL_FILES) };
     for (runs, name) in files.iter_mut().zip(card_files::NAMES) {
         let mut path = [0; 32];
@@ -398,7 +459,7 @@ unsafe fn open_kernel_files(
         }
     }
     say!("Card: kernel files found in /sd/mantos/kernel");
-    Some(files)
+    Some(*files)
 }
 
 /// Why a kernel was not written to the card.
@@ -435,7 +496,7 @@ pub fn install_kernel(stage: &mut [u8], length: usize) -> Result<(), NotInstalle
 pub fn load_kernel(stage: &mut [u8]) -> Option<kernel_store::Chosen> {
     let began = micros();
     let chosen = with(|storage| {
-        let files = storage.kernel?;
+        let files = storage.kernel.as_ref()?;
         let mut store = CardFiles::new(storage.volume.device_mut(), files, feed_watchdog);
         kernel_store::choose(&mut store, stage)
     })??;
@@ -451,7 +512,7 @@ pub fn load_kernel(stage: &mut [u8]) -> Option<kernel_store::Chosen> {
 /// Keeps the kernel on the card which is on trial.
 pub fn confirm_kernel() {
     let confirmed = with(|storage| {
-        let files = storage.kernel?;
+        let files = storage.kernel.as_ref()?;
         let mut store = CardFiles::new(storage.volume.device_mut(), files, feed_watchdog);
         Some(kernel_store::confirm(&mut store))
     });

@@ -172,7 +172,7 @@ This runs `kernel install FILE`, which writes the image and reads it back. Only 
 
 ## microSD card
 
-MantOS reads the card in the slot and shows its files in `/sd`, where programs can also start (`/sd/mantos/bin/hello`). It takes FAT32, FAT16 or exFAT behind an MBR, a GPT or no partition table, and names any other file system without touching it. The card holds the user's data, so MantOS writes only into the sectors of files which were made there beforehand: the text of the kernel log into `mantos/log.txt`, and kernels into `mantos/kernel` (see below). It never changes the FAT or bitmap, directories or other sectors ([log_file.rs](../kernel/shared/src/log_file.rs) refuses every other write), and it writes nothing into a file which does not start with zeros or its own `MANTOS LOG` line.
+MantOS reads the card in the slot and shows its files in `/sd`, where programs can also start (`/sd/mantos/bin/hello`). It takes FAT32, FAT16 or exFAT behind an MBR, a GPT or no partition table, and names any other file system without touching it. FAT32 files can be created, changed, renamed and deleted normally, including the FAT and directory updates needed for those operations. FAT16 and exFAT remain read-only because their drivers currently implement reads only. Raw sector writes are a separate, guarded operation: they remain limited to the prepared log file `mantos/log.txt` and prepared kernel files in `mantos/kernel` (see below), and those mappings are refreshed after filesystem changes. The log writer still accepts only a file which starts with zeros or its own `MANTOS LOG` line.
 
 Prepare the card from LineageOS with the programs of a tablet build. LineageOS mounts the card only after the screen is unlocked once after a restart. `XXXX-XXXX` is the card's folder, as `adb shell ls /mnt/media_rw` shows it:
 
@@ -214,11 +214,19 @@ verified a normal LineageOS boot. Its full-partition SHA-256 checks matched the
 original `BOOT` and `RECOVERY`. This was a recovery trial, not a complete restore
 test from the PC backups. The microSD card was removed for the trial.
 
+## Pinned internal boot on the SM-T805
+
+An owner-approved trial of the `0140e015` loader and slot B pair passed: after full shutdown and USB disconnect, Power alone started MantOS from internal FAT32 (slot B, generation 4). Authenticated Telnet and HTTP answered, and USB serial enumerated. The original TWRP hash was verified after the BOOT write; booting TWRP from that configuration and restoring BOOT through Download Mode were not retested. The earlier `0140e011` temporary RECOVERY trial reached the first UI frame and returned to LineageOS. These are results for the tested images, not a hardware run of this rebased source.
+
+Build privately with `python3 kernel/arm/tab/build.py --emmc-default-candidate-sm-t805 PRIVATE_PLAN --out NEW_PRIVATE_DIRECTORY --run-id RUN`. Generate the plan with [make_tablet_bootstrap_plan.py](../tools/make_tablet_bootstrap_plan.py) from independently verified p22 geometry, GPT GUIDs and LBA0 SHA-256. The loader checks both GPT copies before opening FAT32 and only boots an image matching the build-time pin. Its companion runtime belongs at `MantOS/kernel/a.img` or `b.img` on the dedicated volume, with the corresponding `.rec` from [make_tablet_slot_record.py](../tools/make_tablet_slot_record.py). Neither image writes internal sectors. `--wifi FIRMWARE_DIR` and `--env PRIVATE_ENV` apply only to the runtime; keep private plans, firmware and network-enabled images out of Git. The read-only `--emmc-runtime-trial-sm-t805` build is for a separate authorized temporary RECOVERY test and returns to Android; it is not a default loader.
+
+In the running internal runtime, `kernel reload FILE [SHA256]` starts a checked image already accessible to MantOS, in RAM only, after USB DMA stops. It does not update the pinned cold-boot image. An invalid or missing pinned slot, or a warm re-entry after a detected failure, parks without a software reset; use the bootloader's hardware keys for RECOVERY or Download Mode. Do not assume a hung or parked device can always be recovered without a verified independent route. [#140](https://github.com/NeanderThaler/MantOS/issues/140) and [#141](https://github.com/NeanderThaler/MantOS/issues/141) remain open: persistent updates, runtime-health rollback and the remaining recovery and power gates are not delivered here. The one-time BOOT authorization was not standing permission to write it again.
+
 ## Rules
 
 - MantOS goes only into the **recovery** partition (10 MB). Never write the bootloader, `EFS` or the boot partition.
 - MantOS does not touch the internal storage.
-- On the microSD card it writes only the sectors of the log file and of the prepared kernel files.
+- On the microSD card, normal FAT32 filesystem writes are allowed; FAT16 and exFAT are read-only. Raw sector writes remain limited to the prepared log and kernel files.
 - Keep the TWRP image that was in the recovery partition, and put it back after the tests.
 - Every image restarts the tablet itself or arms the watchdog, and follows the two rules below.
 
