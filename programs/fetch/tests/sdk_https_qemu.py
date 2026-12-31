@@ -53,7 +53,7 @@ unexpected_cfgs = {{ level = "warn", check-cfg = ['cfg(target_os, values("mantos
 """
     )
     (crate / "src/main.rs").write_text(
-        r'''use mantos_sdk::https::{get, get_with_family};
+        r'''use mantos_sdk::fetch::{get, get_with_family};
 use std::io::{self, Write};
 
 mantos_sdk::mantos_https_random_backend!();
@@ -62,8 +62,8 @@ const LIMIT: usize = 1024 * 1024;
 
 fn report(
     name: &str,
-    result: mantos_sdk::https::Result<(
-        mantos_sdk::https::Response,
+    result: mantos_sdk::fetch::Result<(
+        mantos_sdk::fetch::Response,
         Vec<u8>,
     )>,
 ) -> bool {

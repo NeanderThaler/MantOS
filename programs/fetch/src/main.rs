@@ -1,10 +1,10 @@
-use mantos_sdk::https as http;
+use mantos_sdk::fetch as http;
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
 mantos_sdk::mantos_https_random_backend!();
 
-const LIMIT: usize = 16 * 1024 * 1024;
+const LIMIT: usize = http::DEFAULT_LIMIT;
 
 fn print_bytes(bytes: &[u8]) -> io::Result<()> {
     let text: String = String::from_utf8_lossy(bytes)

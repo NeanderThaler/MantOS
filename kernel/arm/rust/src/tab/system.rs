@@ -91,7 +91,6 @@ static FILES: [RamEntry; 5] = [
             ),
             program!("console"),
             program!("demo"),
-            program!("fetch"),
             program!("desktop"),
             program!("fileserver"),
             program!("hello"),

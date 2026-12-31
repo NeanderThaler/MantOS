@@ -269,6 +269,8 @@ pub mod dns;
 #[cfg(any(test, feature = "alloc"))]
 pub mod http;
 #[cfg(feature = "std-https")]
+pub mod fetch;
+#[cfg(feature = "std-https")]
 pub mod https;
 #[cfg(feature = "std-https")]
 mod https_tls;
