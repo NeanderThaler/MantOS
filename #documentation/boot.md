@@ -56,7 +56,7 @@ For any PC trial:
 - Start with the disposable QEMU image above. A QEMU pass does not prove hardware support.
 - Never select an internal data disk as the boot disk or write to it. Isolate internal data disks for a real-PC trial, or stop.
 - Do not pass a block device to `make_disk.py --output`. The repository provides no supported USB flashing procedure; use an existing supported installation procedure if one is available, otherwise stop.
-- Keep `/usb` read-only and do not use `sata mount ... --rw` for a first trial. A BIOS boot uses a RAM-disk snapshot, so its changes are lost at restart and `next` is ignored.
+- Do not write under `/usb` or use `sata mount ... --rw` for a first trial. A BIOS boot uses a RAM-disk snapshot: changes to the snapshot are lost at restart and `next` is ignored, but writes under `/usb` go to the device itself.
 - Treat features without recorded physical-hardware evidence as untested. Stop rather than retrying with different disks or changing the boot setup.
 
 ## Stage 1

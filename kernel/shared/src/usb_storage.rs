@@ -746,6 +746,7 @@ mod tests {
         length: u32,
         data_sent: bool,
         reads: u32,
+        reject_sync: bool,
     }
 
     impl StorageHost<Pipe> for Device {
@@ -772,7 +773,8 @@ mod tests {
                 }
                 return Ok(Some(data.len()));
             }
-            let failed = self.command == 0x28 && self.reads == 1;
+            let failed = (self.command == 0x28 && self.reads == 1)
+                || (self.command == 0x35 && self.reject_sync);
             data[..4].copy_from_slice(&CSW_SIGNATURE.to_le_bytes());
             data[4..8].copy_from_slice(&self.tag);
             let residue = if failed { self.length } else { 0 };
@@ -815,5 +817,16 @@ mod tests {
         assert_eq!(until(&mut storage, &mut device, &mut sector), Ok(Progress::CommandFailed));
         storage.start(Request::Read, 0, 512).unwrap();
         assert_eq!(until(&mut storage, &mut device, &mut sector), Ok(Progress::CommandDone));
+    }
+
+    #[test]
+    fn a_rejected_cache_sync_is_a_failed_command_and_leaves_storage_usable() {
+        let mut storage = Storage::new(Pipe, 0);
+        let mut device = Device { reject_sync: true, reads: 1, ..Device::default() };
+        assert_eq!(until(&mut storage, &mut device, &mut []), Ok(Progress::Initialized));
+        storage.start(Request::Sync, 0, 0).unwrap();
+        assert_eq!(until(&mut storage, &mut device, &mut []), Ok(Progress::CommandFailed));
+        storage.start(Request::Read, 0, 512).unwrap();
+        assert_eq!(until(&mut storage, &mut device, &mut [0; 512]), Ok(Progress::CommandDone));
     }
 }
