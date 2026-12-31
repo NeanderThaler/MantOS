@@ -56,11 +56,13 @@ reports bytes, elapsed seconds, and KB/s. A non-200 status, connection error,
 invalid response, oversized body, or failed write produces an error and exit
 status 1; only a complete successful download returns 0.
 
-Build with `make fetch_image`. The target uses the std adapter and the shared
+Build with `make fetch_image`. The PC target uses the std adapter and the shared
 `tools/std/https_build.sh` machinery with the large static linker script, then
-keeps the legacy artifact path expected by the PC disk manifest. `copystuff`
-installs `/bin/fetch`. Fetch now calls `mantos_sdk::https`; the HTTP parser and
-TLS transport live in the SDK rather than in fetch-local modules.
+keeps the legacy artifact path expected by the PC disk manifest. Normal ARM
+kernel images do not embed `/bin/fetch`; programs use the SDK's `fetch` API.
+The optional RTL8188CUS Wi-Fi HTTP trial includes a std-built `/bin/fetch` for
+its handoff test. Fetch calls `mantos_sdk::fetch`; the HTTP parser and TLS
+transport live in the SDK rather than in fetch-local modules.
 
 Run the focused host checks from WSL with:
 

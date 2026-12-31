@@ -2,7 +2,8 @@
 set -eu
 
 # Optional overrides reuse this builder for another std binary:
-# MANTOS_HTTPS_CRATE, MANTOS_HTTPS_BIN, and MANTOS_HTTPS_OUTPUT.
+# MANTOS_HTTPS_CRATE, MANTOS_HTTPS_BIN, MANTOS_HTTPS_OUTPUT, and the ARM
+# MANTOS_HTTPS_LINKER override for another large-image layout.
 # The default target is the std-based fetch client.
 ROOT=$(cd "$(dirname "$0")/../.." && pwd -P)
 CACHE=${MANTOS_HTTPS_CACHE:-$HOME/.cache/mantos-https-30/cache}
@@ -16,6 +17,7 @@ MODE=${2:-build}
 CRATE=${MANTOS_HTTPS_CRATE:-$ROOT/programs/fetch}
 BIN=${MANTOS_HTTPS_BIN:-fetch}
 OUTPUT=${MANTOS_HTTPS_OUTPUT:-}
+LINKER=${MANTOS_HTTPS_LINKER:-}
 FEATURES=${MANTOS_HTTPS_FEATURES:-}
 feature_args=()
 if [ -n "$FEATURES" ]; then
@@ -70,6 +72,10 @@ case "$OUTPUT" in
     ""|/*) ;;
     *) echo "MANTOS_HTTPS_OUTPUT must be an absolute path" >&2; exit 2 ;;
 esac
+case "$LINKER" in
+    ""|/*) ;;
+    *) echo "MANTOS_HTTPS_LINKER must be an absolute path" >&2; exit 2 ;;
+esac
 case "$TARGET" in
     x86_64-unknown-mantos|armv6-unknown-mantos) ;;
     *) echo "usage: $0 [x86_64-unknown-mantos|armv6-unknown-mantos] [build|check]" >&2; exit 2 ;;
@@ -95,7 +101,12 @@ cp "$ROOT/kernel/shared/src/net/dns.rs" "$WORK/library/std/src/sys/net/connectio
 )
 python3 "$ROOT/tools/std/apply_threads.py" "$WORK/library"
 python3 "$ROOT/tools/std/apply_unwind.py" "$WORK/library"
-cp "$ROOT/programs/sdk/linker_large.ld" "$ROOT/programs/sdk/linker_arm_large.ld" "$WORK/"
+cp "$ROOT/programs/sdk/linker_large.ld" "$WORK/"
+if [ -n "$LINKER" ]; then
+    cp "$LINKER" "$WORK/linker_arm_large.ld"
+else
+    cp "$ROOT/programs/sdk/linker_arm_large.ld" "$WORK/"
+fi
 cp "$ROOT/tools/std/x86_64-unknown-mantos.json" "$ROOT/tools/std/armv6-unknown-mantos.json" "$WORK/"
 
 if [ "$TARGET" = armv6-unknown-mantos ]; then

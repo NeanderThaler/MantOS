@@ -15,6 +15,7 @@ The SDK is a shared `no_std` Rust library by default, with an opt-in `std-https`
 | [audio.rs](../../programs/sdk/src/audio.rs) | Versioned PCM playback wrappers and shared audio ABI records |
 | [dns.rs](../../programs/sdk/src/dns.rs) | Allocation-free DNS query construction, answer parsing, and UDP resolution |
 | [http.rs](../../programs/sdk/src/http.rs) | Allocation-based, nonblocking plain HTTP/1.0 and HTTP/1.1 responses |
+| [fetch.rs](../../programs/sdk/src/fetch.rs) | High-level SDK fetch API and the default 16 MiB response limit |
 | [https.rs](../../programs/sdk/src/https.rs) | Opt-in std HTTP/HTTPS GET, redirects, DNS/IPv6 selection, and the MantOS random-backend macro |
 | [https_tls.rs](../../programs/sdk/src/https_tls.rs) | rustls TLS 1.3 transport, embedded Mozilla roots, and certificate/time checks |
 | [terminal_screen.rs](../../programs/sdk/src/terminal_screen.rs) | Shared terminal text model: wrapping, cursor, UTF-8, scrolling, editing, selection, and damage tracking |
@@ -61,7 +62,7 @@ The nonblocking TCP socket wrappers are `socket`, `bind`, `listen`, `accept`, `c
 
 `http::get(url, limit, progress)` loads a plain HTTP page, follows up to five redirects, and returns the response (status, reason, length) and the decoded body as a `Vec<u8>`. `limit` is the largest body in bytes. `progress` gets the bytes so far, and the length if the server told it. It needs the feature `alloc` and uses the SDK's nonblocking TCP wrappers.
 
-For std-based programs, enable `std-https` and use `https::get(url, limit, progress)` or `https::get_with_family(url, limit, ipv6_only, progress)`. These return the same response/body shape and support HTTP and HTTPS, content-length, chunked and connection-delimited bodies, informational responses, and scheme-aware redirects. HTTPS-to-HTTP redirects are rejected. The std transport uses blocking TCP with timeouts; on MantOS, `-6`-style AAAA selection uses the SDK DNS resolver.
+For std-based programs, enable `std-https` and use `fetch::get(url, limit, progress)` or `fetch::get_with_family(url, limit, ipv6_only, progress)`. The `fetch` module re-exports the existing `https` implementation and provides `fetch::DEFAULT_LIMIT` (16 MiB). These functions return the same response/body shape and support HTTP and HTTPS, content-length, chunked and connection-delimited bodies, informational responses, and scheme-aware redirects. HTTPS-to-HTTP redirects are rejected. The std transport uses blocking TCP with timeouts; on MantOS, `-6`-style AAAA selection uses the SDK DNS resolver.
 
 The `std-https` feature enables `std` only for this opt-in module; the default SDK and existing `no_std` programs do not enable it. TLS uses rustls/rustls-pure with TLS 1.3, X25519, and AES-128-GCM. Certificate-chain, hostname, and validity-time checks remain enabled. The production trust store is the maintained `webpki-roots` 1.0.12 Mozilla root set embedded at compile time; `MANTOS_FETCH_ROOT_STORE` is not needed for normal MantOS HTTPS.
 
