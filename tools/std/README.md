@@ -11,7 +11,7 @@ python3 tools/std/refresh_patch.py --check
 python3 tools/std/test_refresh_patch.py
 ```
 
-For a new upstream source tree, first create a patched source copy outside the repository. Apply the old patch there, resolve upstream conflicts manually, and copy `programs/sdk/src/heap.rs` and `kernel/shared/src/net/dns.rs` to the same support locations used by `build.sh`. Then generate the new patch from the upstream and patched trees:
+For a new upstream source tree, first create a patched source copy outside the repository. Apply the old patch there, resolve upstream conflicts manually, and copy `programs/sdk/src/heap.rs` and `abi/src/net/dns.rs` to the same support locations used by `build.sh`. Then generate the new patch from the upstream and patched trees:
 
 ```sh
 python3 tools/std/refresh_patch.py \
