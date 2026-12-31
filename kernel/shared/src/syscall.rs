@@ -102,6 +102,7 @@ pub const SYS_PING_SEND6: u64 = 146;
 pub const SYS_NET_PEER6: u64 = 147;
 pub const SYS_UDP_RECV6: u64 = 148;
 pub const SYS_SATA: u64 = 149;
+pub const SYS_KERNEL_USB: u64 = 150;
 pub const SATA_MOUNT_RO: u64 = 0;
 pub const SATA_MOUNT_RW: u64 = 1;
 pub const SATA_UNMOUNT: u64 = 2;
@@ -301,7 +302,7 @@ fn dispatch_inner<T: Target>(number: u64, first: u64, second: u64, third: u64) -
         SYS_FILE_CLOSE => crate::io::close_file_call::<T>(first),
         SYS_FILE_STATUS => crate::io::file_status_call::<T>(first, second),
         SYS_FOLDER_READ => file_calls::folder_read::<T>(first, second, third),
-        SYS_KERNEL_INSTALL | SYS_KERNEL_RELOAD => u64::MAX,
+        SYS_KERNEL_INSTALL | SYS_KERNEL_RELOAD | SYS_KERNEL_USB => u64::MAX,
         SYS_TERMINAL_CREATE => terminal_calls::create::<T>() as u64,
         SYS_TERMINAL_BIND => terminal_calls::bind::<T>(first) as u64,
         SYS_TERMINAL_SEND => terminal_calls::send::<T>(first, second) as u64,
