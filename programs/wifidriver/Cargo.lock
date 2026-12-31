@@ -31,6 +31,7 @@ dependencies = [
 name = "mantos-wifidriver"
 version = "0.1.0"
 dependencies = [
+ "mantos-abi",
  "mantos-core",
  "mantos-qca9377",
  "mantos-sdk",
