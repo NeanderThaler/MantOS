@@ -28,7 +28,7 @@ impl Files {
     }
 
     fn matches_digest(bytes: &[u8], hex: &[u8; 64]) -> bool {
-        let mut h = mantos_core::sha256::Sha256::new();
+        let mut h = mantos_abi::sha256::Sha256::new();
         h.update(bytes);
         let digits = b"0123456789abcdef";
         h.finish().iter().zip(hex.chunks_exact(2)).all(|(&byte, pair)| {

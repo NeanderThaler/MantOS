@@ -3,58 +3,13 @@
 use super::dns;
 use super::stack::Link;
 
+pub use mantos_abi::config::TimeServer;
+
 pub const SERVER_PORT: u16 = 123;
 pub const DNS_PORT: u16 = 53;
 pub const PACKET_CAPACITY: usize = 512;
 const NTP_EPOCH: i64 = 2_208_988_800;
 const DAY_TICKS: u64 = 86_400 * 100;
-const MAX_NAME: usize = 255;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct TimeServer {
-    bytes: [u8; MAX_NAME],
-    length: usize,
-}
-
-impl TimeServer {
-    pub const fn pool() -> Self {
-        const POOL: &[u8; 12] = b"pool.ntp.org";
-        let mut bytes = [0; MAX_NAME];
-        let mut index = 0;
-        while index < POOL.len() {
-            bytes[index] = POOL[index];
-            index += 1;
-        }
-        Self { bytes, length: POOL.len() }
-    }
-
-    pub fn default() -> Self {
-        Self::pool()
-    }
-
-    pub fn parse(text: &str) -> Option<Self> {
-        if text == "none" {
-            return Some(Self { bytes: [0; MAX_NAME], length: 0 });
-        }
-        let bytes = text.as_bytes();
-        if bytes.is_empty() || bytes.len() > MAX_NAME || !dns::valid_name(text) {
-            return None;
-        }
-        let mut result = Self { bytes: [0; MAX_NAME], length: bytes.len() };
-        result.bytes[..bytes.len()].copy_from_slice(bytes);
-        Some(result)
-    }
-
-    pub fn as_str(&self) -> &str {
-        core::str::from_utf8(&self.bytes[..self.length]).unwrap_or("")
-    }
-
-    pub fn numeric_address(&self) -> Option<u32> {
-        let address = dns::parse_ipv4(self.as_str())?;
-        let first = address >> 24;
-        (address != 0 && first != 127 && first < 224).then_some(address)
-    }
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum State {
@@ -121,7 +76,7 @@ impl TimeClient {
 
     pub const fn enabled(&self) -> bool {
         match self.server {
-            Some(server) => server.length != 0,
+            Some(server) => !server.is_empty(),
             None => false,
         }
     }
@@ -157,7 +112,7 @@ impl TimeClient {
             self.next_attempt = now + DAY_TICKS;
             return;
         };
-        if server.length == 0 {
+        if server.is_empty() {
             self.next_attempt = now + DAY_TICKS;
             return;
         }
