@@ -158,6 +158,36 @@ fn an_extra_partition_is_refused_even_if_it_is_not_fat32() {
 }
 
 #[test]
+fn selected_partition_keeps_its_slot_and_bad_bpb_does_not_block_its_sibling() {
+    use mantos_core::partition::read_mbr;
+
+    let state = Generation::new();
+    state.attach();
+    let mut image = disk();
+    let mut mbr = image.sectors[0];
+    partition(&mut mbr, 2, 0x0b, 300, 50);
+    image.set(0, &mbr);
+    let table = read_mbr(&mut image).unwrap();
+    assert!(table.entries()[1].is_none());
+    let bad = table.fat32_partition_at(2).unwrap();
+    let good = table.fat32_partition_at(0).unwrap();
+    assert_eq!(bad.index(), 2);
+    let mut good_volume = UsbVolume::mount_partition(image, &state, good).unwrap();
+    assert_eq!(good_volume.device().partition().index(), 0);
+    assert_eq!(good_volume.device_mut().read_sector(300, &mut [0; SECTOR_SIZE]), Err(BlockError::OutOfBounds));
+    let device = good_volume.device_mut();
+    let two = [0x5a; 2 * SECTOR_SIZE];
+    for (lba, bytes) in [(0, &two[..512]), (300, &two[..512]), (START + PARTITION_SECTORS - 1, &two[..])] {
+        assert_eq!(device.write_sectors(lba, bytes), Err(BlockError::OutOfBounds));
+    }
+    assert!(device.device().writes.is_empty(), "no partial transfer may reach the disk");
+    device.write_sector(START + PARTITION_SECTORS - 1, &[0xa5; SECTOR_SIZE]).unwrap();
+    assert_eq!(device.device().writes, [START + PARTITION_SECTORS - 1]);
+    let image = good_volume.into_inner().into_inner();
+    assert!(matches!(UsbVolume::mount_partition(image, &state, bad), Err(UsbVolumeError::Fat32(_))));
+}
+
+#[test]
 fn removal_fails_old_mounts_and_replug_gets_a_new_generation() {
     let state = Generation::new();
     let old_generation = state.attach();
