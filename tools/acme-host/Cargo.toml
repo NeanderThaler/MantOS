@@ -1,0 +1,13 @@
+[package]
+name = "mantos-acme-host"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "acme-host"
+path = "src/main.rs"
+
+[dependencies]
+acme-lib = "=0.9.1"
+openssl = { version = "=0.10.66", features = ["vendored"] }
+openssl-sys = "=0.9.103"

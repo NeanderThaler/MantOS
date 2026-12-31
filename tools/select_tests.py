@@ -83,7 +83,7 @@ def _for_path(path):
             return {UNIT, PC_BUILD, PI_BUILD}
         groups = {UNIT, PC_BUILD}
         if program not in DESKTOP_PROGRAMS:
-            groups.add(PC_HTTP if program == "fetch" else PC_REGRESSION)
+            groups.add(PC_HTTP if program in ("fetch", "reverseproxy") else PC_REGRESSION)
         if program in PI_PROGRAMS:
             groups |= {PI_BUILD, PI_SYSTEM}
         if program in TABLET_PROGRAMS:
@@ -96,7 +96,7 @@ def _for_path(path):
         return {DOCS}
     if path in ("tools/qemu_regression.py", "tools/ping_qemu_test.py"):
         return {PC_BUILD, PC_REGRESSION}
-    if path == "tools/fetch_qemu_test.py":
+    if path in ("tools/fetch_qemu_test.py", "tools/reverseproxy_qemu.py"):
         return {PC_BUILD, PC_HTTP}
     if path.startswith("tools/pi_"):
         return {PI_BUILD}
