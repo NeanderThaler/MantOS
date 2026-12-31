@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from rustc_qemu import check_cargo_queries, check_output
+from rustc_qemu import check_cargo_queries, check_offline_cargo_output, check_output, check_std_output
 
 
 class VersionCheck(unittest.TestCase):
@@ -29,6 +29,33 @@ class CargoQueryCheck(unittest.TestCase):
         ):
             with self.subTest(output=output), self.assertRaises(RuntimeError):
                 check_cargo_queries(output)
+
+
+class StdCheck(unittest.TestCase):
+    def test_accepts_only_the_expected_clean_std_run(self):
+        check_std_output(b"native std ok\r\nmsh> ")
+        for output in (
+            b"std program failed\r\nmsh> ",
+            b"native std ok\r\nProgram ended with status 1\r\nmsh> ",
+            b"native std ok\r\nProgram stopped by a fault\r\nmsh> ",
+            b"native std ok\r\nProgram was killed\r\nmsh> ",
+            b"native std ok extra\r\nmsh> ",
+        ):
+            with self.subTest(output=output), self.assertRaises(RuntimeError):
+                check_std_output(output)
+
+
+class OfflineCargoCheck(unittest.TestCase):
+    def test_accepts_greeting_without_errors(self):
+        check_offline_cargo_output(b"Hello, MantOS!\r\nmsh> ")
+        for output in (b"cargo: registry dependencies are disabled\r\n",
+                       b"Hello, MantOS!\r\nerror: failed\r\n",
+                       b"Hello, MantOS!\r\nProgram ended with status 1\r\n",
+                       b"Hello, MantOS!\r\nProgram stopped by a fault\r\n",
+                       b"Hello, MantOS!\r\nProgram was killed\r\n",
+                       b"Hello, somebody else!\r\n"):
+            with self.subTest(output=output), self.assertRaises(RuntimeError):
+                check_offline_cargo_output(output)
 
 
 if __name__ == "__main__":

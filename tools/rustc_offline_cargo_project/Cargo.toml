@@ -1,0 +1,9 @@
+[package]
+name = "cargo-probe"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+message = { path = "message" }
+
+[workspace]
