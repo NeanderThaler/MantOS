@@ -30,7 +30,7 @@ MSH_DIR = programs/msh
 MSH_ELF = $(MSH_DIR)/target/x86_64-unknown-none/release/msh
 MSH_ENTRY = $(MSH_DIR)/target/entry.o
 # The library of all settings checks them with the rules of the kernel.
-SETTINGS_SOURCES = $(wildcard programs/settings/src/*.rs) programs/settings/Cargo.toml $(SHARED_RS_SOURCES) $(SHARED_MANIFEST)
+SETTINGS_SOURCES = $(wildcard programs/settings/src/*.rs) programs/settings/Cargo.toml programs/settings/Cargo.lock $(SHARED_RS_SOURCES) $(SHARED_MANIFEST)
 MSH_RS_SOURCES = $(wildcard $(MSH_DIR)/src/*.rs) $(SDK_SOURCES) $(SETTINGS_SOURCES)
 
 WORKER_DIR = programs/worker

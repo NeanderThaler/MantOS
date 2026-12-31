@@ -15,7 +15,7 @@ use core::fmt;
 pub use document::{Document, CAPACITY};
 pub use table::{find, query, Applies, Kind, Setting, SETTINGS};
 
-use mantos_core::settings::INCOMPLETE;
+use mantos_abi::config::INCOMPLETE;
 use mantos_sdk as sdk;
 use table::File;
 
@@ -129,8 +129,8 @@ pub fn read<'a>(
 
 /// Every value on its own, as its program reads it.
 fn check_values(file: &File, text: &str) -> Result<(), usize> {
-    mantos_core::yaml::read(text, &mut |path, value| {
-        use mantos_core::yaml::Value;
+    mantos_abi::yaml::read(text, &mut |path, value| {
+        use mantos_abi::yaml::Value;
         let known = SETTINGS
             .iter()
             .find(|setting| setting.file.path == file.path && setting.path == path);
