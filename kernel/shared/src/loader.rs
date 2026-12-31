@@ -3,11 +3,11 @@
 
 use crate::elf::{self, StreamBuffers};
 use crate::extra_memory::PageTables;
-use crate::files::FileSystem;
+use crate::files::{FileError, FileSystem};
 use crate::pages::PAGE_SIZE;
 use crate::process::Process;
 use crate::program_memory::ProgramMemory;
-use crate::runtime::{Target, ERROR_INVALID, ERROR_NOT_FOUND, ERROR_NO_MEMORY};
+use crate::runtime::{Target, ERROR_FULL, ERROR_INVALID, ERROR_NOT_FOUND, ERROR_NO_MEMORY};
 
 /// Pages of stack that a program starts with. It gets others once it uses them,
 /// except the lowest one: a program that needs even more must not go on.
@@ -73,6 +73,48 @@ impl LoadError {
             Self::NotFound => ERROR_NOT_FOUND,
             Self::NoMemory => ERROR_NO_MEMORY,
             Self::Invalid => ERROR_INVALID,
+        }
+    }
+}
+
+/// A load failure which keeps filesystem I/O errors distinct from bad images.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DetailedLoadError {
+    NotFound,
+    NoMemory,
+    Invalid,
+    Io,
+    /// Another runtime error, preserved for callers which must not fall back.
+    Code(i32),
+}
+
+impl From<LoadError> for DetailedLoadError {
+    fn from(error: LoadError) -> Self {
+        match error {
+            LoadError::NotFound => Self::NotFound,
+            LoadError::NoMemory => Self::NoMemory,
+            LoadError::Invalid => Self::Invalid,
+        }
+    }
+}
+
+impl From<FileError> for DetailedLoadError {
+    fn from(error: FileError) -> Self {
+        match error {
+            FileError::NotFound => Self::NotFound,
+            FileError::Io => Self::Io,
+            _ => Self::Invalid,
+        }
+    }
+}
+
+impl From<i32> for DetailedLoadError {
+    fn from(code: i32) -> Self {
+        match code {
+            ERROR_INVALID => Self::Invalid,
+            ERROR_NOT_FOUND => Self::NotFound,
+            ERROR_NO_MEMORY | ERROR_FULL => Self::NoMemory,
+            _ => Self::Code(code),
         }
     }
 }
@@ -186,6 +228,47 @@ pub fn program_length<M: ProgramLoader>(
         .ok_or(LoadError::Invalid)
 }
 
+fn program_length_detailed<M: ProgramLoader>(
+    files: &mut dyn FileSystem,
+    path: &str,
+) -> Result<u64, DetailedLoadError> {
+    match files.file_size_result(path) {
+        Ok(Some(length)) if length <= M::LAYOUT.image_limit => Ok(length),
+        Ok(Some(_)) | Ok(None) => Err(DetailedLoadError::Invalid),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn load_detailed_reader<M: ProgramLoader>(
+    mut read: impl FnMut(u64, &mut [u8]) -> Result<usize, FileError>,
+    file_length: u64,
+) -> Result<(Process, u64), DetailedLoadError> {
+    let mut file_error = None;
+    let result = load_reader::<M>(
+        |offset, output| match read(offset, output) {
+            Ok(count) => Some(count),
+            Err(error) => {
+                if file_error.is_none() {
+                    file_error = Some(error);
+                }
+                None
+            }
+        },
+        file_length,
+    );
+    match (result, file_error) {
+        (Ok((process, _)), Some(error)) => {
+            M::free_memory(&process);
+            Err(error.into())
+        }
+        (Ok(loaded), None) => Ok(loaded),
+        (Err(LoadError::NoMemory), _) => Err(DetailedLoadError::NoMemory),
+        (Err(error), file_error) => {
+            Err(file_error.map_or_else(|| error.into(), DetailedLoadError::from))
+        }
+    }
+}
+
 /// Loads a program which is in the memory of the kernel as a whole.
 pub fn load_bytes<M: ProgramLoader>(file: &[u8]) -> Result<(Process, u64), LoadError> {
     load_reader::<M>(
@@ -214,6 +297,21 @@ pub fn load_path<T: Target + ProgramLoader>(path: &str) -> Result<(Process, u64)
             )
         })
         .map_err(LoadError::code)
+}
+
+/// Loads a program file while preserving detailed filesystem errors.
+pub fn load_path_detailed<T: Target + ProgramLoader>(
+    path: &str,
+) -> Result<(Process, u64), DetailedLoadError> {
+    let length = T::files_at(path, |files| program_length_detailed::<T>(files, path))
+        .unwrap_or(Err(DetailedLoadError::Io))?;
+    load_detailed_reader::<T>(
+        |offset, output| {
+            T::files_at(path, |files| files.read_range_result(path, offset, output))
+                .unwrap_or(Err(FileError::Io))
+        },
+        length,
+    )
 }
 
 /// Loads a program from a chain of pages. See [`Target::load_memory`].
