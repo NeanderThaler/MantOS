@@ -442,6 +442,18 @@ A target can register one kernel playback backend with `register_backend`. Its `
 
 A stream handle belongs to the process that opened it. When that process exits, is killed, or faults, the core stops its streams, discards their queued frames, releases their bounded buffers, and invalidates their handles. The shared stream table and process cleanup are implemented, but no target playback driver consumes the queues yet. Capture, Bluetooth, HDMI audio, headset detection, DSP/ASRC/EQ, and runtime driver replacement are outside this contract.
 
+### User-space broker increment
+
+The unmerged `audio-service` increment uses the named-service transport with a versioned 96-byte request and 128-byte response. PCM writes are split into whole-frame chunks of at most 4,000 payload bytes. The kernel assigns handles and obtains the caller PID from message metadata; ordinary user calls and ordinary registration of the reserved name `audio-service` are rejected. The service uses `register_module` and the normal heartbeat protocol.
+
+The service has eight fixed stream slots with 256 frames each and supports the same PCM formats and lifecycle rules as the shared core. The PC disk manifest contains `/bin/audio-service` and current/fallback module files, but does not enable the module in `modules.yml` by default. Production targets do not yet provide a checked device-period consumption path for service-owned streams, so `service_audio_available()` is false and service audio returns `DeviceUnavailable` rather than leaving queues undrained. Kernel backend streams remain separate.
+
+Client process cleanup queues handle-specific closes without waiting for process exit; service retirement invalidates service-owned kernel streams. If cleanup cannot be queued, the kernel invalidates the service streams conservatively. No module pointer, DMA mapping, or ring-0 callback is exposed. ARM/tablet image integration, QEMU playback, physical hardware playback, and a production consumption backend remain unimplemented and untested.
+
+### Audio test tone
+
+The PC disk manifest also builds `/bin/audio-tone`. It generates three seconds of 440 Hz stereo signed 16-bit PCM at 48,000 Hz, with both the sample amplitude and SDK volume reduced to one quarter. It handles partial writes and reports device, format, buffer, and stream-state errors. Without a registered playback backend it reports `DeviceUnavailable`; no audible output is claimed. ARM/tablet build integration and physical playback validation remain separate work.
+
 ## Direct traps, entry stubs, and 64-bit assumptions
 
 This is an inventory of what programs depend on for each processor.
