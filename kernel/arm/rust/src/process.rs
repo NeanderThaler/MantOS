@@ -46,7 +46,8 @@ impl PageAllocator for PiPages {
 
 pub type PiRoot = WithMount<WithMount<RamFileSystem<'static>>>;
 pub type PiFiles = WithMemoryFiles<PiRoot, PiPages>;
-/// The tablet has no disk to write to, so saved files stay in memory.
+/// On the tablet, root-level saves can fall back to memory when the card is
+/// read-only; files below `/sd` use the card's filesystem policy.
 static mut FILES: PiFiles = WithMemoryFiles::new(
     WithMount::new(WithMount::new(RamFileSystem::new(&[]), "sd"), "usb"),
     PiPages,

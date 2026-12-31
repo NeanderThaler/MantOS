@@ -4,6 +4,7 @@ pub mod audio;
 pub mod audio_abi;
 pub mod audio_broker;
 pub mod block;
+pub mod dedicated_volume;
 pub mod blocks;
 pub mod boot;
 pub mod console;

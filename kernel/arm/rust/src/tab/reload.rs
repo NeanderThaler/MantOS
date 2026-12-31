@@ -87,12 +87,26 @@ pub enum Source {
     CardTrial,
     /// The card.
     Card,
+    /// One-shot internal read-only bootstrap, never confirmed on microSD.
+    InternalBootstrap,
+    /// An explicit `kernel reload` from the internal MantOS runtime.
+    InternalReload,
+}
+
+impl Source {
+    pub fn permits_internal_runtime(self) -> bool {
+        matches!(self, Self::InternalBootstrap | Self::InternalReload)
+    }
 }
 
 #[cfg(all(target_arch = "arm", feature = "tab"))]
 const CARD_TRIAL_MARK: u32 = 0x4341_5254;
 #[cfg(all(target_arch = "arm", feature = "tab"))]
 const CARD_MARK: u32 = 0x4341_5244;
+#[cfg(all(target_arch = "arm", feature = "tab"))]
+const INTERNAL_MARK: u32 = 0x494e_544c;
+#[cfg(all(target_arch = "arm", feature = "tab"))]
+const INTERNAL_RELOAD_MARK: u32 = 0x4952_4c44;
 
 #[cfg(all(target_arch = "arm", feature = "tab"))]
 fn source_word() -> *mut u32 {
@@ -106,6 +120,8 @@ pub fn source() -> Source {
     match unsafe { core::ptr::read_volatile(source_word()) } {
         CARD_TRIAL_MARK => Source::CardTrial,
         CARD_MARK => Source::Card,
+        INTERNAL_MARK => Source::InternalBootstrap,
+        INTERNAL_RELOAD_MARK => Source::InternalReload,
         _ => Source::Other,
     }
 }
@@ -116,6 +132,8 @@ pub fn set_source(source: Source) {
         Source::Other => 0,
         Source::CardTrial => CARD_TRIAL_MARK,
         Source::Card => CARD_MARK,
+        Source::InternalBootstrap => INTERNAL_MARK,
+        Source::InternalReload => INTERNAL_RELOAD_MARK,
     };
     // SAFETY: As in `is_trial`; the window is not cached.
     unsafe { core::ptr::write_volatile(source_word(), mark) };
@@ -274,6 +292,15 @@ mantos_reload_copy_end:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn internal_runtime_accepts_explicit_internal_reload_but_not_other_boot_sources() {
+        assert!(Source::InternalReload.permits_internal_runtime());
+        assert!(Source::InternalBootstrap.permits_internal_runtime());
+        for source in [Source::Other, Source::CardTrial, Source::Card] {
+            assert!(!source.permits_internal_runtime());
+        }
+    }
 
     #[test]
     fn refuses_a_file_which_is_not_the_one_meant() {

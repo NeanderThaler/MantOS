@@ -15,6 +15,7 @@ pub mod card_files;
 pub mod charger;
 pub mod cpu;
 pub mod display;
+pub mod emmc;
 pub mod g2d;
 #[cfg(all(target_arch = "arm", feature = "tab"))]
 pub mod g2d_test;
