@@ -10,24 +10,17 @@ pub mod thread;
 #[cfg(any(test, all(feature = "alloc", target_os = "none")))]
 mod heap;
 
-#[path = "../../../kernel/shared/src/yaml.rs"]
-pub mod yaml;
-#[path = "../../../kernel/shared/src/message_abi.rs"]
-pub mod message_abi;
-#[path = "../../../kernel/shared/src/audio_abi.rs"]
-pub mod audio_abi;
+pub use mantos_abi::yaml;
+pub use mantos_abi::message_abi;
+pub use mantos_abi::audio_abi;
 pub mod audio;
-#[path = "../../../kernel/shared/src/usb_abi.rs"]
-pub mod usb_abi;
+pub use mantos_abi::usb_abi;
 pub mod usb;
-#[path = "../../../kernel/shared/src/net_adapter_abi.rs"]
-pub mod net_adapter_abi;
+pub use mantos_abi::net_adapter_abi;
 pub mod net_adapter;
-#[path = "../../../kernel/shared/src/wifi_driver_abi.rs"]
-pub mod wifi_driver_abi;
+pub use mantos_abi::wifi_driver_abi;
 pub mod wifi_driver;
-#[path = "../../../kernel/shared/src/time.rs"]
-pub mod time;
+pub use mantos_abi::time;
 
 pub mod password;
 

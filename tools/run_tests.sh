@@ -95,7 +95,7 @@ arm_host_tests() (
     mkdir -p "$ROOT/target" || exit 1
     work=$(mktemp -d "$ROOT/target/arm-host-tests.XXXXXX") || exit 1
     trap 'rm -rf "$work"' EXIT
-    mkdir -p "$work/kernel/arm/rust" "$work/kernel/shared" "$work/drivers/rtl8188cus" || exit 1
+    mkdir -p "$work/kernel/arm/rust" "$work/kernel/shared" "$work/drivers/rtl8188cus" "$work/abi" || exit 1
     cp -R "$ROOT/drivers/rtl8188cus/src" "$ROOT/drivers/rtl8188cus/Cargo.toml" \
         "$work/drivers/rtl8188cus/" || exit 1
     cp -R "$ROOT/kernel/arm/rust/src" "$ROOT/kernel/arm/rust/tests" \
@@ -106,6 +106,8 @@ arm_host_tests() (
         "$work/kernel/shared/" || exit 1
     cp "$ROOT/kernel/shared/Cargo.toml" "$ROOT/kernel/shared/Cargo.lock" \
         "$work/kernel/shared/" || exit 1
+    cp -R "$ROOT/abi/src" "$ROOT/abi/Cargo.toml" "$ROOT/abi/Cargo.lock" \
+        "$work/abi/" || exit 1
     mkdir -p "$work/kernel/arm/rust/tools" || exit 1
     cp "$ROOT/tools/mlgr_decode.py" "$ROOT/tools/mlgr_slot_decode.py" \
         "$work/kernel/arm/rust/tools/" || exit 1

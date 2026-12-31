@@ -56,7 +56,7 @@ The following unchanged crates.io releases passed separate manual trials on Linu
 
 `python3 tools/std/refresh_patch.py --check` verifies that the checked-in patch produces the same source tree as a fresh regeneration from the pinned `rust-src`. Its isolated tests are in `tools/std/test_refresh_patch.py`.
 
-For an upstream upgrade, apply the old patch to a copy of the new sources outside the repository, resolve conflicts manually, and copy the two support files (`programs/sdk/src/heap.rs` and `kernel/shared/src/net/dns.rs`) into their build locations. Then run `python3 tools/std/refresh_patch.py --source NEW_LIBRARY --patched-source PATCHED_LIBRARY --output tools/std/mantos.patch`. The script refuses a failed patch application instead of silently publishing a partial refresh. See `tools/std/README.md` for the complete commands and the subsequent build checks.
+For an upstream upgrade, apply the old patch to a copy of the new sources outside the repository, resolve conflicts manually, and copy the two support files (`programs/sdk/src/heap.rs` and `abi/src/net/dns.rs`) into their build locations. Then run `python3 tools/std/refresh_patch.py --source NEW_LIBRARY --patched-source PATCHED_LIBRARY --output tools/std/mantos.patch`. The script refuses a failed patch application instead of silently publishing a partial refresh. See `tools/std/README.md` for the complete commands and the subsequent build checks.
 
 Run `python3 tools/std/check.py` for the PC checks. `check_arm.py` runs the ARMv6 checks through the emulated Pi, telnet, and a disposable USB stick. Emulator results are not physical-board tests.
 

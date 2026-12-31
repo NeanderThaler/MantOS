@@ -10,5 +10,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "mantos-abi"
+version = "0.1.0"
+
+[[package]]
 name = "mantos-sdk"
 version = "0.1.0"
+dependencies = [
+ "mantos-abi",
+]
