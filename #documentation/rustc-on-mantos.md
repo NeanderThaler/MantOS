@@ -69,8 +69,8 @@ rustc +nightly-2026-12-01 -Zunstable-options --target tools/std/x86_64-unknown-m
     -Clink-arg=--eh-frame-hdr -Clink-arg=--no-pie -Clink-arg=-zmax-page-size=4096 \
     tools/rustc_link.rs -o target/ld
 python3 tools/rustc_disk.py --program target/rustc-check/x86_64-unknown-mantos/release/rustc-main \
-    --name rustc --sysroot target/sysroot --linker target/ld --output target/core.img
-flock /tmp/mantos-heavy.lock python3 tools/rustc_qemu.py --disk target/core.img --name rustc --core --alloc --pair
+    --name rustc --sysroot target/sysroot --linker target/ld --std --output target/core.img
+flock /tmp/mantos-heavy.lock python3 tools/rustc_qemu.py --disk target/core.img --name rustc --core --alloc --pair --std
 ```
 
 The [disk builder](../tools/rustc_disk.py) installs the [source](../tools/rustc_core.rs), [response file](../tools/rustc_core.args), target JSON, sysroot, native compiler and [linker](../tools/rustc_link.rs). The object and executable must be produced inside the guest. In `msh` the commands are:
@@ -101,6 +101,49 @@ Use `--pair` on a newly built compiler disk. The checker compiles the [library](
 ```
 
 PC QEMU returned 87. The caller has an undefined `pair_add` reference and the library provides its definition. The [archive reader](../tools/rustc_archive.rs) and linker select members needed by global references, including transitive dependencies. This does not establish general `std` linking or Cargo support.
+
+### Bounded standard library check
+
+`--std` on the disk builder uses the matching pinned host compiler and an empty `main` to discover the unwind runtime dependencies and allocator shim. GNU `nm` checks the shim symbols. GNU `ar` packages the shim and selected target libraries into `/runtime.a`; the empty application and its objects are not installed. The [application](../tools/rustc_std.rs) is supplied as source only. Omit `--std` from both commands to skip this fixture.
+
+In PC QEMU `--std` runs:
+
+```text
+/bin/rustc @/stdargs
+/bin/ld /stdtest.o /stdapp /runtime.a
+/stdapp
+native std ok
+```
+
+The guest compiles with `-Cpanic=unwind`, links the runtime's `_start` directly and returns to the shell. Archive extraction handles weak symbols and the linker emits a GNU unwind lookup header. This checks normal startup and output only; it does not check panic recovery, floating-point compatibility, Cargo or a general-purpose linker.
+
+### Bounded offline Cargo check
+
+Build the [offline Cargo implementation](../tools/rustc_offline_cargo.rs) with the same pinned target and static linker used above, then pass it to the disk builder. For example, using the existing `target/ld` and compiler paths:
+
+```bash
+rustc +nightly-2026-12-01 -Zunstable-options --target tools/std/x86_64-unknown-mantos.json \
+    --sysroot target/sysroot --edition 2021 -O \
+    -Clink-arg=-Tprograms/sdk/linker_large.ld -Clink-arg=--eh-frame-hdr \
+    -Clink-arg=--no-pie -Clink-arg=-zmax-page-size=4096 \
+    tools/rustc_offline_cargo.rs -o target/cargo-offline
+python3 tools/rustc_disk.py --program target/rustc-check/x86_64-unknown-mantos/release/rustc-main \
+    --name rustc --sysroot target/sysroot --linker target/ld --std \
+    --offline-cargo target/cargo-offline --output target/offline-cargo.img
+flock /tmp/mantos-heavy.lock python3 tools/rustc_qemu.py \
+    --disk target/offline-cargo.img --name rustc --offline-cargo
+```
+
+`--offline-cargo` installs the implementation as `/bin/cargo`, together with the three-crate [path-dependency fixture](../tools/rustc_offline_cargo_project/Cargo.toml). This implementation intentionally supports only local path dependencies and a binary target. It does not implement registry or Git resolution, workspaces, build scripts, procedural macros, or network access. Registry and Git dependencies are rejected rather than downloaded.
+
+The QEMU check runs:
+
+```text
+/bin/cargo build --offline --manifest-path /project/Cargo.toml
+/project/target/debug/cargo-probe
+```
+
+The fixture has a root crate, `message`, and `greeting`; the expected output is `Hello, MantOS!`. This checks recursive local path dependency compilation and linking, not general Cargo compatibility. The guest still has the SSE/soft-float ABI warnings described above.
 
 `python3 tools/rustc_abi_check.py OBJECT_OR_EXECUTABLE` scans executable ranges using GNU objdump. A clean scan is not proof of ABI compatibility. Linear decoding can misinterpret embedded data: the allocation executable flagged a possible x87 instruction and undecodable bytes and needs further inspection.
 
