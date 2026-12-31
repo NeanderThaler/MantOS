@@ -239,7 +239,7 @@ def vga_text(output):
 
 
 def type_command(process, text):
-    keys = {".": "dot", "-": "slash", "/": "shift-7", " ": "spc", "\n": "ret"}
+    keys = {".": "dot", "-": "slash", "_": "shift-slash", "/": "shift-7", " ": "spc", "\n": "ret"}
     for character in text:
         key = keys.get(character, character)
         if character.isupper():
