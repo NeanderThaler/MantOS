@@ -10,6 +10,7 @@ use mantos_core::partition::read_mbr;
 use crate::drivers::ahci::AhciDrive;
 use crate::drivers::ata::AtaDrive;
 use crate::drivers::ram::RamDisk;
+use crate::drivers::usb_disk::UsbMounts;
 
 pub enum PcDisk {
     Ata(AtaDrive),
@@ -77,9 +78,10 @@ impl PageAllocator for PcPages {
 }
 
 /// The boot disk and the USB and SATA mounts.
-pub type PcFiles = WithMemoryFiles<WithMount<WithMount<Option<Fat32<PcDisk>>>>, PcPages>;
+type BootFiles = WithMount<Option<Fat32<PcDisk>>, UsbMounts>;
+pub type PcFiles = WithMemoryFiles<WithMount<BootFiles>, PcPages>;
 static mut FILE_SYSTEM: PcFiles =
-    WithMemoryFiles::new(WithMount::new(WithMount::new(None, "usb"), "sata"), PcPages);
+    WithMemoryFiles::new(WithMount::new(WithMount::new_typed(None, "usb"), "sata"), PcPages);
 static mut SATA: Option<Fat32<AhciDrive>> = None;
 static mut SATA_IDENTITY: u64 = 0;
 
@@ -91,6 +93,10 @@ pub struct FileSystemGuard {
 impl FileSystemGuard {
     pub(crate) fn disk(&mut self) -> Option<&mut Fat32<PcDisk>> {
         self.file_system.inner_mut().inner.inner.as_mut()
+    }
+
+    pub(crate) fn boot_and_usb(&mut self) -> Option<(&mut Fat32<PcDisk>, &mut UsbMounts)> {
+        self.file_system.inner_mut().inner.parts().and_then(|(boot, usb)| Some((boot.as_mut()?, usb)))
     }
 }
 
@@ -122,7 +128,7 @@ pub fn mount(device: PcDisk) -> bool {
 }
 
 /// Shows the files of a USB stick in `/usb`.
-pub fn mount_usb(files: &'static mut dyn FileSystem) {
+pub(crate) fn mount_usb(files: &'static mut UsbMounts) {
     crate::sched::hold();
     unsafe { (*core::ptr::addr_of_mut!(FILE_SYSTEM)).inner_mut().inner.mount(files) };
     crate::sched::release();
@@ -150,7 +156,7 @@ pub fn sata_call(operation: u64, port: u64, slot: u64) -> u64 {
 }
 
 fn change_sata(
-    root: &mut WithMount<WithMount<Option<Fat32<PcDisk>>>>,
+    root: &mut WithMount<BootFiles>,
     operation: u64,
     port: u8,
     slot: usize,
