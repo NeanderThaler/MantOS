@@ -95,6 +95,7 @@ static FILES: [RamEntry; 5] = [
             program!("fetch"),
             program!("desktop"),
             program!("fileserver"),
+            #[cfg(not(mantos_tab_disk_programs))]
             program!("hello"),
             program!("load"),
             program!("messages"),
@@ -131,11 +132,20 @@ static FILES: [RamEntry; 5] = [
 ];
 
 /// Programs that come and go: the second at which they start, and how.
+#[cfg(not(mantos_tab_disk_programs))]
 const SCHEDULE: [(u64, &str, &[&str]); 4] = [
     (3, "/bin/hello", &[]),
     (8, "/bin/load", &["35", "20"]),
     (15, "/bin/parent", &[]),
     (30, "/bin/hello", &[]),
+];
+
+/// The disk-program fixture is started by `storage::start_program`; do not
+/// schedule the embedded recovery path in this variant.
+#[cfg(mantos_tab_disk_programs)]
+const SCHEDULE: [(u64, &str, &[&str]); 2] = [
+    (8, "/bin/load", &["35", "20"]),
+    (15, "/bin/parent", &[]),
 ];
 
 fn ticks() -> u64 {
@@ -362,6 +372,7 @@ const NETWORK_TICKS: u64 = 180 * SECOND;
 ///
 /// # Safety
 /// Call once, after the card was mounted and before the first thread and USB.
+#[cfg(not(mantos_tab_disk_programs))]
 unsafe fn start_from_card() {
     use mantos_arm_smoke::tab::reload::{self, Source};
 
@@ -394,6 +405,7 @@ unsafe fn start_from_card() {
 }
 
 /// Keeps a new kernel from the card, which has shown that it works.
+#[cfg(not(mantos_tab_disk_programs))]
 fn confirm_card_kernel() {
     use mantos_arm_smoke::tab::reload::{self, Source};
 
@@ -402,6 +414,10 @@ fn confirm_card_kernel() {
         reload::set_source(Source::Card);
     }
 }
+
+/// Disk-program builds never confirm a trial kernel from the read-only fixture.
+#[cfg(mantos_tab_disk_programs)]
+fn confirm_card_kernel() {}
 
 /// Warns of a low battery, and switches off before it is empty.
 fn guard_battery(guard: &mut Guard, ui: &mut ui::Ui, now: u64) {
@@ -675,6 +691,7 @@ pub extern "C" fn mantos_arm_entry(atags: usize) -> ! {
         // Before any thread, which may use the power chip as well.
         if !cfg!(any(feature = "emmc-default-runtime", feature = "emmc-runtime-trial-payload")) {
             storage::start();
+            #[cfg(not(mantos_tab_disk_programs))]
             start_from_card();
         }
         ui::power_on();

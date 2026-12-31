@@ -174,6 +174,23 @@ This runs `kernel install FILE`, which writes the image and reads it back. Only 
 
 MantOS reads the card in the slot and shows its files in `/sd`, where programs can also start (`/sd/mantos/bin/hello`). It takes FAT32, FAT16 or exFAT behind an MBR, a GPT or no partition table, and names any other file system without touching it. FAT32 files can be created, changed, renamed and deleted normally, including the FAT and directory updates needed for those operations. FAT16 and exFAT remain read-only because their drivers currently implement reads only. Raw sector writes are a separate, guarded operation: they remain limited to the prepared log file `mantos/log.txt` and prepared kernel files in `mantos/kernel` (see below), and those mappings are refreshed after filesystem changes. The log writer still accepts only a file which starts with zeros or its own `MANTOS LOG` line.
 
+### Disposable disk-program build
+
+`python3 kernel/arm/tab/build.py --system --disk-programs --out NEW_DIRECTORY`
+builds `tab-system-disk-programs.img` and a new `tab-disk-programs.img` FAT32
+fixture. The fixture contains the known-good `hello` ELF at
+`/mantos/bin/hello` and a separate copy at `/mantos/fallback/hello`. Rebuilding
+replaces only a fixture protected by its `.tab-disk-programs.img.fixture`
+sidecar; an unrelated existing image or marker is refused.
+
+Only this variant omits the embedded `/bin/hello` and mounts the fixture through
+read-only block and filesystem policies. It starts the current image, then the
+fallback after a missing or malformed current image, and reports the reason.
+I/O and allocation failures do not trigger a fallback. Log writing, kernel
+installation, kernel confirmation, and card-kernel reload are disabled for this
+fixture. The default `--system` build retains its normal writable SD policy,
+log/kernel handling, and embedded `/bin/hello` recovery path.
+
 Prepare the card from LineageOS with the programs of a tablet build. LineageOS mounts the card only after the screen is unlocked once after a restart. `XXXX-XXXX` is the card's folder, as `adb shell ls /mnt/media_rw` shows it:
 
 ```powershell

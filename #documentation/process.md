@@ -193,6 +193,13 @@ the load segments, fills them, and adds four pages of stack. After a failure it
 frees all of it. A missing page of the image ends the parser like a broken file
 does, so the start fails as invalid and not as out of memory.
 
+The tablet's opt-in `--disk-programs` system build uses this same streaming
+loader for `/sd/mantos/bin/hello`, with `/sd/mantos/fallback/hello` as a separate
+recovery image. The fixture is mounted through the read-only filesystem and
+block-device policies. A missing or malformed current image selects the fallback
+and is logged; an I/O or allocation failure is not hidden by a fallback. The
+default tablet build keeps its embedded `/bin/hello` recovery program.
+
 Each kernel says with `ProgramLoader` what is its own:
 
 | | PC | Pi and tablet |
@@ -211,6 +218,7 @@ Each kernel says with `ProgramLoader` what is its own:
   pointer that the kernel gives it.
 - The loader reads the headers, and then each segment page by page straight into
   the memory of the program. It never holds the whole file.
+
 - While a program starts another one, all others run between the pages: loading
   3 MiB from the emulated disk takes 2 s. A kill of the caller waits until the start
   is complete. If the file is replaced meanwhile, the new program may be a mixture

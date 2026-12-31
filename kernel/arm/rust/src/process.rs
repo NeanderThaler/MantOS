@@ -6,6 +6,9 @@ use core::ptr::addr_of_mut;
 
 use mantos_core::files::{FileSystem, RamFileSystem};
 use mantos_core::loader::{self, LoadError};
+#[cfg(mantos_tab_disk_programs)]
+#[allow(unexpected_cfgs)]
+use mantos_core::loader::DetailedLoadError;
 use mantos_core::memory_files::{PageAllocator, WithMemoryFiles};
 use mantos_core::net::stack::Stack;
 use mantos_core::program_memory;
@@ -110,6 +113,16 @@ impl Target for Pi {
         match program {
             Some(program) => loader::load_bytes::<Self>(program).map_err(LoadError::code),
             None => loader::load_path::<Self>(path),
+        }
+    }
+
+    #[cfg(mantos_tab_disk_programs)]
+    #[allow(unexpected_cfgs)]
+    fn load_detailed(path: &str) -> Result<(Process, u64), DetailedLoadError> {
+        let program = Self::files(|files| files.inner().inner.inner.open(path).ok()).flatten();
+        match program {
+            Some(program) => loader::load_bytes::<Self>(program).map_err(Into::into),
+            None => loader::load_path_detailed::<Self>(path),
         }
     }
 

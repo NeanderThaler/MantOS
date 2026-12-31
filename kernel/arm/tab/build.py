@@ -14,6 +14,7 @@ import pathlib
 import re
 import subprocess
 import time
+import uuid
 
 import image
 
@@ -49,7 +50,7 @@ def assemble(out, name, run, hang=False, emmc_snapshot=False, emmc_status_rca=0)
 
 
 def kernel_image(out, run, binary, name, emmc_lba0=False, bootstrap_plan=None, bootstrap_payload=False,
-                 default_runtime=False, default_loader=False, runtime_trial=False):
+                 default_runtime=False, default_loader=False, runtime_trial=False, disk_programs=False):
     """A kernel binary of the ARM port with the tablet's drivers and the Pi's programs."""
     spec = importlib.util.spec_from_file_location("pi_build", RUST / "build.py")
     pi = importlib.util.module_from_spec(spec)
@@ -68,6 +69,17 @@ def kernel_image(out, run, binary, name, emmc_lba0=False, bootstrap_plan=None, b
     env = os.environ | {"MANTOS_TAB_ENTRY": str(entry)}
     env.pop("MANTOS_TAB_EMMC_LBA0", None)
     env.pop("MANTOS_TAB_BOOTSTRAP_PLAN", None)
+    check_cfg = "--check-cfg=cfg(mantos_tab_disk_programs)"
+    if env.get("CARGO_ENCODED_RUSTFLAGS"):
+        flags = env["CARGO_ENCODED_RUSTFLAGS"].split("\x1f") + [check_cfg]
+        if disk_programs:
+            flags.append("--cfg=mantos_tab_disk_programs")
+        env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
+    else:
+        flags = env.get("RUSTFLAGS", "") + " " + check_cfg
+        if disk_programs:
+            flags += " --cfg=mantos_tab_disk_programs"
+        env["RUSTFLAGS"] = flags.strip()
     features = "tab"
     if emmc_lba0:
         env.update(MANTOS_TAB_EMMC_LBA0="1", MANTOS_TAB_SECONDS="0",
@@ -98,6 +110,36 @@ def kernel_image(out, run, binary, name, emmc_lba0=False, bootstrap_plan=None, b
         "--features", features, "--bin", binary,
     ], check=True, env=env)
     return pack(out, name, run, target / TARGET / "release" / binary)
+
+
+def disk_fixture(out, hello):
+    """Replace only our marked disposable FAT32 fixture with current/fallback hello."""
+    path = out / "tab-disk-programs.img"
+    marker = out / ".tab-disk-programs.img.fixture"
+    identity = b"mantos-disk-programs fixture\n"
+    if marker.is_symlink() or (marker.exists() and (
+            not marker.is_file() or marker.read_bytes() != identity)):
+        raise SystemExit(f"refusing to overwrite unrelated marker: {marker}")
+    if path.exists() and (not marker.is_file() or marker.read_bytes() != identity):
+        raise SystemExit(f"refusing to overwrite unrelated file: {path}")
+    candidate = out / ("." + path.name + "." + uuid.uuid4().hex + ".tmp")
+    try:
+        with candidate.open("xb") as stream:
+            stream.truncate(64 * 1024 * 1024)
+        subprocess.run(["mkfs.fat", "-F", "32", "-s", "1", str(candidate)], check=True)
+        for folder in ("/mantos", "/mantos/bin", "/mantos/fallback"):
+            subprocess.run(["mmd", "-i", str(candidate), "::" + folder], check=True)
+        for destination in ("/mantos/bin/hello", "/mantos/fallback/hello"):
+            subprocess.run(
+                ["mcopy", "-i", str(candidate), str(hello), "::" + destination], check=True
+            )
+        if not marker.exists():
+            with marker.open("xb") as stream:
+                stream.write(identity)
+        candidate.replace(path)
+    finally:
+        candidate.unlink(missing_ok=True)
+    return path
 
 
 def network_settings(path):
@@ -142,6 +184,8 @@ def main():
     kind = parser.add_mutually_exclusive_group()
     kind.add_argument("--selftest", action="store_true")
     kind.add_argument("--system", action="store_true")
+    parser.add_argument("--disk-programs", action="store_true",
+                        help="with --system: load hello from a disposable read-only FAT32 fixture")
     kind.add_argument("--emmc-snapshot-sm-t805", action="store_true",
                       help="SM-T805 only: sample inherited eMMC host registers, then restart")
     kind.add_argument("--emmc-status-sm-t805", type=lambda value: int(value, 0), metavar="RCA",
@@ -176,6 +220,17 @@ def main():
     parser.add_argument("--repaint-timing", action="store_true",
                         help="with --system: measure full desktop repaints")
     args = parser.parse_args()
+    emmc_mode = any((
+        args.emmc_snapshot_sm_t805,
+        args.emmc_status_sm_t805 is not None,
+        args.emmc_bootstrap_sm_t805 is not None,
+        args.emmc_default_candidate_sm_t805 is not None,
+        args.emmc_runtime_trial_sm_t805 is not None,
+    ))
+    if args.disk_programs and emmc_mode:
+        parser.error("--disk-programs cannot be combined with eMMC modes")
+    if args.disk_programs and not args.system:
+        parser.error("--disk-programs needs --system")
     if args.emmc_status_sm_t805 is not None and not 1 <= args.emmc_status_sm_t805 <= 0xffff:
         parser.error("--emmc-status-sm-t805 needs a verified, nonzero 16-bit RCA")
     default_candidate = args.emmc_default_candidate_sm_t805 is not None
@@ -223,7 +278,12 @@ def main():
         paths = [kernel_image(out, args.run_id, "mantos-selftest", "tab-selftest")]
     elif args.system:
         name = "tab-system" + (f"-{args.crash}" if args.crash else "")
-        paths = [kernel_image(out, args.run_id, "mantos-tablet", name)]
+        if args.disk_programs:
+            name += "-disk-programs"
+        paths = [kernel_image(out, args.run_id, "mantos-tablet", name,
+                              disk_programs=args.disk_programs)]
+        if args.disk_programs:
+            paths.append(disk_fixture(out, out / "programs" / "hello"))
     elif bootstrap_plan:
         if default_candidate or runtime_trial:
             prefix = "tab-emmc-runtime-trial" if runtime_trial else "tab-emmc-default"
