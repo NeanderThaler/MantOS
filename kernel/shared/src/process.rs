@@ -19,11 +19,54 @@ use crate::table::Table;
 pub const MAX_ARGUMENTS: usize = 128;
 pub const ARGUMENT_BYTES: usize = 64 * 1024;
 pub const WORKING_DIRECTORY_CAPACITY: usize = 512;
+pub const EXECUTABLE_PATH_CAPACITY: usize = 512;
 
-/// Pages for the working directory, the arguments and the environment of a program,
+/// Pages for the working directory, arguments, environment and executable path,
 /// which follow each other without gaps.
 pub fn context_pages(arguments: usize, environment: usize) -> u32 {
-    (WORKING_DIRECTORY_CAPACITY + arguments + environment).div_ceil(PAGE_SIZE as usize) as u32
+    (EXECUTABLE_PATH_CAPACITY + WORKING_DIRECTORY_CAPACITY + arguments + environment)
+        .div_ceil(PAGE_SIZE as usize) as u32
+}
+
+/// Makes an executable path absolute and removes dot segments without allocating.
+pub fn normalize_executable_path(
+    path: &str,
+    working_directory: &str,
+    output: &mut [u8; EXECUTABLE_PATH_CAPACITY],
+) -> Option<usize> {
+    if path.is_empty() || (!path.starts_with('/') && !working_directory.starts_with('/')) {
+        return None;
+    }
+    output[0] = b'/';
+    let mut length = 1usize;
+    let prefix = if path.starts_with('/') { "" } else { working_directory };
+    for component in prefix.split('/').chain(path.split('/')) {
+        match component {
+            "" | "." => {}
+            ".." => {
+                while length > 1 && output[length - 1] != b'/' {
+                    length -= 1;
+                }
+                if length > 1 {
+                    length -= 1;
+                }
+            }
+            component => {
+                let separator = usize::from(length > 1);
+                let end = length.checked_add(separator + component.len())?;
+                if end >= output.len() {
+                    return None;
+                }
+                if separator != 0 {
+                    output[length] = b'/';
+                    length += 1;
+                }
+                output[length..end].copy_from_slice(component.as_bytes());
+                length = end;
+            }
+        }
+    }
+    Some(length)
 }
 
 /// Longest name of a process. Longer ones are cut off.
@@ -209,6 +252,25 @@ impl Arguments {
 
     pub fn count(&self) -> usize {
         self.count as usize
+    }
+
+    /// The executable path follows the packed environment without another record field.
+    pub fn executable_address<T: crate::runtime::Target>(
+        &self,
+        process: &Process,
+    ) -> Option<u64> {
+        let count = self.environment_count as usize;
+        let mut address = self.environment_address;
+        for index in 0..count {
+            let (start, length) = self.bounds::<T>(
+                process,
+                self.environment_address,
+                count,
+                index,
+            )?;
+            address = start.checked_add(length as u64 + 1)?;
+        }
+        Some(address)
     }
 
     fn bounds<T: crate::runtime::Target>(
@@ -1305,9 +1367,25 @@ mod tests {
     #[test]
     fn a_program_gets_only_the_pages_that_its_arguments_need() {
         assert_eq!(context_pages(0, 0), 1);
-        assert_eq!(context_pages(4096 - 512, 0), 1);
+        assert_eq!(context_pages(4096 - 512, 0), 2);
         assert_eq!(context_pages(4096 - 512, 1), 2);
         assert_eq!(context_pages(ARGUMENT_BYTES, ARGUMENT_BYTES), 33);
+    }
+
+    #[test]
+    fn executable_paths_are_absolute_and_normalized_at_launch() {
+        let normalize = |path, directory| {
+            let mut output = [0; EXECUTABLE_PATH_CAPACITY];
+            let length = normalize_executable_path(path, directory, &mut output).unwrap();
+            std::string::String::from(std::str::from_utf8(&output[..length]).unwrap())
+        };
+        assert_eq!(normalize("program", "/bin"), "/bin/program");
+        assert_eq!(normalize("../bin/./program", "/tmp/work"), "/tmp/bin/program");
+        assert_eq!(normalize("/bin/../program", "/tmp"), "/program");
+        assert_eq!(normalize("../../program", "/"), "/program");
+        let mut output = [0; EXECUTABLE_PATH_CAPACITY];
+        assert!(normalize_executable_path("program", "relative", &mut output).is_none());
+        assert!(normalize_executable_path(&"a".repeat(512), "/", &mut output).is_none());
     }
 
     #[test]

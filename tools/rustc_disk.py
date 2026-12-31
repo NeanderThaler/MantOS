@@ -59,7 +59,7 @@ def _copy(image, source, destination):
     )
 
 
-def create_disk(root, program, name, output, sysroot=None, linker=None):
+def create_disk(root, program, name, output, sysroot=None, linker=None, cargo_probe=None):
     root = Path(root).resolve()
     program = Path(program)
     output = Path(output)
@@ -79,6 +79,11 @@ def create_disk(root, program, name, output, sysroot=None, linker=None):
         raise ValueError(f"missing or empty program: {program}")
     if linker is not None and (not linker.is_file() or not linker.stat().st_size):
         raise ValueError(f"missing or empty linker: {linker}")
+    if cargo_probe is not None:
+        if sysroot is None:
+            raise ValueError("Cargo query probe needs --sysroot")
+        if not cargo_probe.is_file() or not cargo_probe.stat().st_size:
+            raise ValueError(f"missing or empty Cargo query probe: {cargo_probe}")
     sysroot_inputs = _sysroot_inputs(root, sysroot) if sysroot is not None else None
 
     output = resolved_output
@@ -112,6 +117,8 @@ def create_disk(root, program, name, output, sysroot=None, linker=None):
                 _copy(image, args, f"/{filename}")
         if linker is not None:
             _copy(image, linker.resolve(), "/bin/ld")
+        if cargo_probe is not None:
+            _copy(image, cargo_probe.resolve(), "/bin/cargo-probe")
         _copy(image, program, f"/bin/{name}")
         try:
             os.link(candidate, output)
@@ -127,10 +134,13 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--sysroot", type=Path, help="staged sysroot to add to the guest")
     parser.add_argument("--linker", type=Path, help="native single-object linker to install at /bin/ld")
+    parser.add_argument("--cargo-probe", type=Path,
+                        help="host-built compiler query probe to install at /bin/cargo-probe")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     try:
-        create_disk(root, args.program, args.name, args.output, args.sysroot, args.linker)
+        create_disk(root, args.program, args.name, args.output, args.sysroot, args.linker,
+                    args.cargo_probe)
     except (OSError, ValueError, KeyError, KernelSetError, subprocess.CalledProcessError) as error:
         print(f"rustc_disk: {error}", file=sys.stderr)
         return 1
