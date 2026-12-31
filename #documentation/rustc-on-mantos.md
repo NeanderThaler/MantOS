@@ -18,7 +18,7 @@ python3 tools/rustc_disk.py --program target/probe --name probe --output target/
 flock /tmp/mantos-heavy.lock python3 tools/rustc_qemu.py --disk target/probe.img --name probe
 ```
 
-Use new output paths when repeating. The [probe](../tools/rustc_probe.rs) checks arguments, thread-local storage, thread completion and reading its own ELF header. It passed in PC QEMU; `current_exe` and `canonicalize` reported unsupported. `compiler startup probe ok` is **not** a compiler version.
+Use new output paths when repeating. The [probe](../tools/rustc_probe.rs) checks arguments, thread-local storage, thread completion, reading its own ELF header, `current_exe` and `canonicalize`. It requires the MantOS paths to succeed rather than accepting `unsupported`. `compiler startup probe ok` is **not** a compiler version.
 
 ### Native driver: `rustc --version`
 
@@ -34,6 +34,29 @@ flock /tmp/mantos-heavy.lock python3 tools/rustc_qemu.py --name rustc --disk tar
 On 2026-12-29 the 90,118,536-byte static driver ran `/bin/rustc --version` inside MantOS PC QEMU, printed `rustc 1.102.0-nightly` and returned to `msh`. The checker runs on a snapshot with networking disabled. This is not evidence of compiling programs inside MantOS or of a hardware run.
 
 The driver uses buffered files, scalar source scanning and hashing, and the x86 `rdrand` backend for `getrandom` (requires hardware support when called). It uses the installed `/bin/rustc` location for static driver discovery. POSIX Ctrl+C handling is omitted and dynamic plugin loading returns an error. `rustc_metadata` is built without optimization because LLVM 23 crashed at `-O1`. The `build` mode is version-only. The `clif` mode below links the backend.
+
+### Cargo compiler queries
+
+The static driver registers `x86_64-unknown-mantos` as its built-in host target. This lets Cargo's
+implicit host queries run without `-Zunstable-options`; explicit JSON target queries still use the
+existing unstable option. Build [the query probe](../tools/rustc_cargo_probe.rs) with the matching
+pinned compiler and sysroot, then stage it on the disposable compiler image:
+
+```bash
+rustc +nightly-2026-12-01 -Zunstable-options --target tools/std/x86_64-unknown-mantos.json \
+    --sysroot target/sysroot --edition 2021 -O \
+    -Clink-arg=-Tprograms/sdk/linker_large.ld -Clink-arg=--eh-frame-hdr \
+    -Clink-arg=--no-pie -Clink-arg=-zmax-page-size=4096 \
+    tools/rustc_cargo_probe.rs -o target/cargo-probe
+python3 tools/rustc_disk.py --program target/rustc-check/x86_64-unknown-mantos/release/rustc-main \
+    --name rustc --sysroot target/sysroot --linker target/ld \
+    --cargo-probe target/cargo-probe --output target/core.img
+flock /tmp/mantos-heavy.lock python3 tools/rustc_qemu.py --disk target/core.img --name rustc \
+    --cargo-queries
+```
+
+The probe checks `rustc -vV` and the implicit and explicit target queries used by Cargo. It does not
+run Cargo, build a project, or establish general std/Cargo compatibility.
 
 ### Static Cranelift and the single-object check
 

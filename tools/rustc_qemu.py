@@ -21,6 +21,12 @@ def check_output(output, program):
         raise RuntimeError(f"{program} --version failed: {output!r}")
 
 
+def check_cargo_queries(output):
+    if (b"compiler queries ok" not in output.splitlines()
+            or b"Program ended with status" in output):
+        raise RuntimeError("Cargo compiler queries failed")
+
+
 def command(process, serial, text):
     start = serial.stat().st_size
     for index, part in enumerate((text + "\n").split("@")):
@@ -42,8 +48,10 @@ def main():
     parser.add_argument("--core", action="store_true", help="compile, link and run the core example")
     parser.add_argument("--alloc", action="store_true", help="compile and run the arena-backed Vec example")
     parser.add_argument("--pair", action="store_true", help="compile and link two Rust crates")
+    parser.add_argument("--cargo-queries", action="store_true",
+                        help="check rustc queries used by Cargo")
     args = parser.parse_args()
-    if (args.core or args.alloc or args.pair) and args.name != "rustc":
+    if (args.core or args.alloc or args.pair or args.cargo_queries) and args.name != "rustc":
         parser.error("compilation checks require --name rustc")
     with tempfile.TemporaryDirectory() as directory:
         serial = Path(directory) / "serial.log"
@@ -57,6 +65,8 @@ def main():
             type_ping_command(process, "msh\n")
             wait_serial(serial, process, lambda data: b"msh> " in data, "shell")
             check_output(command(process, serial, f"/bin/{args.name} --version"), args.name)
+            if args.cargo_queries:
+                check_cargo_queries(command(process, serial, "/bin/cargo-probe"))
             for enabled, commands, result, status in (
                 (args.core, ("/bin/rustc @/args", "/bin/ld /hello.o /answer"), "answer", 42),
                 (args.alloc, ("/bin/rustc @/vecargs", "/bin/ld /vec.o /vector"), "vector", 73),

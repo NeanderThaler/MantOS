@@ -143,8 +143,25 @@ class RustcDiskTests(unittest.TestCase):
             self.assertEqual(rustc_disk.main(), 0)
         create.assert_called_once_with(
             Path(rustc_disk.__file__).resolve().parents[1],
-            Path("program"), "rustc", Path("output.img"), Path("sysroot"), Path("ld"),
+            Path("program"), "rustc", Path("output.img"), Path("sysroot"), Path("ld"), None,
         )
+
+    def test_cargo_probe_requires_sysroot_and_is_staged(self):
+        probe = Path(self.temporary.name) / "cargo-probe"
+        probe.write_bytes(b"probe")
+        with self.assertRaisesRegex(ValueError, "needs --sysroot"):
+            rustc_disk.create_disk(self.root, self.program, "rustc", self.output,
+                                   cargo_probe=probe)
+        self.assertFalse(self.output.exists())
+
+        sysroot = self.make_sysroot()
+        with mock.patch.object(rustc_disk.make_disk, "make_disk", side_effect=self.fake_make_disk), \
+                mock.patch.object(rustc_disk.subprocess, "run") as run:
+            rustc_disk.create_disk(self.root, self.program, "rustc", self.output, sysroot,
+                                   cargo_probe=probe)
+        copies = [call.args[0] for call in run.call_args_list if call.args[0][0] == "mcopy"]
+        self.assertIn(["mcopy", "-i", f"{self.candidate}@@{rustc_disk.make_disk.PARTITION_START * rustc_disk.make_disk.SECTOR}",
+                       str(probe.resolve()), "::/bin/cargo-probe"], copies)
 
     def test_builds_separate_disk_and_copies_program_without_overwrite_option(self):
         with mock.patch.object(rustc_disk.make_disk, "make_disk", side_effect=self.fake_make_disk) as build, \
