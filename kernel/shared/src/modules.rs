@@ -12,10 +12,9 @@ use crate::message_abi::{Error, ModuleInfo};
 use crate::messages;
 use crate::runtime::{self, Target};
 use crate::settings;
-use crate::yaml::{self, Value};
 
-pub const CONFIG: &str = "/MantOS/conf/modules.yml";
-pub const MAX_MODULES: usize = 8;
+use mantos_abi::config::parse_modules;
+pub use mantos_abi::config::{MAX_MODULES, MODULES as CONFIG};
 pub const MAX_IMAGE: usize = 256 * 1024;
 const PAGE: usize = 4096;
 /// A saved program is a chain of pages. A page starts with the address of the next one, or 0.
@@ -120,18 +119,7 @@ fn locked<T: Target, R>(operation: impl FnOnce(&mut Manager) -> R) -> R {
 }
 
 fn name(text: &str) -> Option<[u8; 32]> {
-    let bytes = text.as_bytes();
-    if bytes.is_empty()
-        || bytes.len() > 31
-        || !bytes
-            .iter()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
-    {
-        return None;
-    }
-    let mut result = [0; 32];
-    result[..bytes.len()].copy_from_slice(bytes);
-    Some(result)
+    mantos_abi::config::module_name(text)
 }
 
 pub(crate) fn configured(name: &[u8; 32]) -> bool {
@@ -331,29 +319,13 @@ pub fn check(text: &str) -> Result<(), usize> {
 }
 
 fn parse(text: &str, manager: &mut Manager) -> Result<(), usize> {
-    let mut count = 0;
-    yaml::read(text, &mut |path, value| match (path, value) {
-        (["modules"], Value::Text("")) => true,
-        (["modules"], Value::Item(text)) => {
-            let Some(name) = name(text) else { return false };
-            if manager.slots[..count]
-                .iter()
-                .any(|module| module.name == name)
-                || count == MAX_MODULES
-            {
-                return false;
-            }
-            manager.slots[count] = Module {
-                name,
-                enabled: true,
-                ..Module::EMPTY
-            };
-            count += 1;
-            true
-        }
-        _ => false,
-    })?;
-    Ok(())
+    parse_modules(text, |index, name| {
+        manager.slots[index] = Module {
+            name,
+            enabled: true,
+            ..Module::EMPTY
+        };
+    })
 }
 
 /// Reads the configuration and caches every fallback before the disk can fail.

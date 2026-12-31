@@ -24,7 +24,7 @@ SUPPORT_FILES = (
         Path("std/src/sys/alloc/mantos/mantos_heap.rs"),
     ),
     (
-        Path("kernel/shared/src/net/dns.rs"),
+        Path("abi/src/net/dns.rs"),
         Path("std/src/sys/net/connection/mantos/mantos_dns_codec.rs"),
     ),
 )

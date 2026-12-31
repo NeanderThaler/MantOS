@@ -35,9 +35,7 @@ enum Dad {
     Duplicate,
 }
 
-pub(super) fn unicast(ip: Ipv6Addr) -> bool {
-    !ip.is_multicast() && !ip.is_unspecified() && !ip.is_loopback() && ip.to_ipv4_mapped().is_none()
-}
+pub use mantos_abi::config::unicast;
 fn address(data: &[u8]) -> Ipv6Addr {
     Ipv6Addr::from(<[u8; 16]>::try_from(&data[..16]).unwrap())
 }

@@ -5,8 +5,7 @@ use core::fmt::Write;
 
 use crate::yaml::{self, Value};
 
-#[path = "../../../kernel/shared/src/sha256.rs"]
-mod sha256;
+use mantos_abi::sha256;
 
 pub const PATH: &str = "/MantOS/conf/password.yml";
 const FOLDERS: [&str; 2] = ["/MantOS", "/MantOS/conf"];

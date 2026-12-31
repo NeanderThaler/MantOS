@@ -27,15 +27,7 @@ pub const WPA2_PSK_RSNE: [u8; 22] = [
 /// A reply buffer of this size is always big enough.
 pub const MAX_REPLY: usize = HEADER + MAX_RSNE;
 
-/// Overwrites a secret with zeroes. The writes are volatile, so that they are
-/// not left out although nothing reads the bytes afterwards.
-pub fn wipe(bytes: &mut [u8]) {
-    for byte in bytes {
-        // SAFETY: The reference is valid for this write.
-        unsafe { core::ptr::write_volatile(byte, 0) };
-    }
-    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-}
+pub use mantos_abi::net::wpa::wipe;
 
 /// Derives the WPA2 pairwise master key from a passphrase and SSID.
 ///

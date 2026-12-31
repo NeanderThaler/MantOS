@@ -10,6 +10,16 @@ class SelectTests(unittest.TestCase):
     def test_documentation_needs_only_its_checks(self):
         self.assertEqual(select(["#documentation/kernel.md", "README.md"]), ["docs"])
 
+    def test_neutral_abi_change_checks_its_kernel_and_sdk_consumers(self):
+        self.assertEqual(
+            select(["abi/src/net/dns.rs"]),
+            ["docs", "unit", "pc-build", "pi-build", "pc-regression", "pi-system", "pi-network"],
+        )
+        self.assertEqual(
+            select(["abi/src/audio_abi.rs"]),
+            ["docs", "unit", "pc-build", "pi-build", "pc-regression", "pi-system"],
+        )
+
     def test_a_pc_kernel_change_leaves_the_pi_alone(self):
         self.assertEqual(
             select(["kernel/x64/src/kernel_reload.rs"]),

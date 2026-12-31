@@ -48,7 +48,7 @@ def _pi_areas(path):
 def _for_path(path):
     if path.startswith("#documentation/") or path.endswith((".md", ".html")):
         return set()
-    if path.startswith("kernel/shared/"):
+    if path.startswith(("kernel/shared/", "abi/")):
         groups = {UNIT, PC_BUILD, PI_BUILD, PC_REGRESSION, PI_SYSTEM}
         if "/net/" in path:
             groups.add(PI_NETWORK)

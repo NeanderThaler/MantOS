@@ -9,3 +9,6 @@ path = "src/lib.rs"
 [features]
 default = []
 alloc = []
+
+[dependencies]
+mantos-abi = { path = "../../abi" }
