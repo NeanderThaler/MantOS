@@ -39,6 +39,11 @@ class SelectTests(unittest.TestCase):
 
     def test_an_emulated_pc_check_brings_its_build(self):
         self.assertEqual(select(["tools/fetch_qemu_test.py"]), ["docs", "pc-build", "pc-http"])
+        self.assertEqual(select(["tools/reverseproxy_qemu.py"]), ["docs", "pc-build", "pc-http"])
+        self.assertEqual(
+            select(["programs/reverseproxy/src/main.rs"]),
+            ["docs", "unit", "pc-build", "pc-http"],
+        )
 
     def test_the_e1000e_ping_check_runs_the_pc_regression(self):
         self.assertEqual(
