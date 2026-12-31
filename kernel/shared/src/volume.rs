@@ -1,5 +1,5 @@
-//! The file system of a memory card, read-only: behind an MBR or GPT partition
-//! table or on the whole card, as FAT32, FAT16 or exFAT.
+//! The file system of a memory card behind an MBR or GPT partition table or on
+//! the whole card. FAT32 supports writes; FAT16 and exFAT remain read-only.
 
 use core::fmt;
 
@@ -219,7 +219,7 @@ pub fn scan<B: BlockDevice>(
     Ok(())
 }
 
-fn crc32(mut crc: u32, bytes: &[u8]) -> u32 {
+pub(crate) fn crc32(mut crc: u32, bytes: &[u8]) -> u32 {
     for &byte in bytes {
         crc ^= u32::from(byte);
         for _ in 0..8 {
@@ -229,14 +229,12 @@ fn crc32(mut crc: u32, bytes: &[u8]) -> u32 {
     crc
 }
 
-/// The primary GPT, with its checksums.
-fn scan_gpt<B: BlockDevice>(
+pub(crate) fn read_gpt_header<B: BlockDevice>(
     device: &mut B,
-    found: &mut dyn FnMut(&VolumeInfo),
-) -> Result<(), VolumeError> {
-    let count = device.sector_count();
+    lba: u64,
+) -> Result<Sector, VolumeError> {
     let mut header = [0; SECTOR_SIZE];
-    device.read_sector(1, &mut header)?;
+    device.read_sector(lba, &mut header)?;
     let length = u32_at(&header, 12) as usize;
     if &header[..8] != b"EFI PART" || !(92..=SECTOR_SIZE).contains(&length) {
         return Err(VolumeError::BadGpt("header"));
@@ -247,11 +245,25 @@ fn scan_gpt<B: BlockDevice>(
     if !crc32(u32::MAX, &checked[..length]) != expected {
         return Err(VolumeError::BadGpt("header checksum"));
     }
+    Ok(header)
+}
+
+/// Visits primary GPT entries only, without reading their volume contents.
+pub fn gpt_entries<B: BlockDevice>(
+    device: &mut B,
+    found: &mut dyn FnMut(&mut B, u32, &[u8]) -> Result<(), VolumeError>,
+) -> Result<(), VolumeError> {
+    let header = read_gpt_header(device, 1)?;
     let table = u64_at(&header, 72);
     let entries = u32_at(&header, 80);
     let size = u32_at(&header, 84) as usize;
     if size != 128 || entries > GPT_ENTRIES {
         return Err(VolumeError::BadGpt("entry size"));
+    }
+    if table < 2 || table.checked_add(u64::from(entries).div_ceil(4))
+        .is_none_or(|end| end > device.sector_count())
+    {
+        return Err(VolumeError::BadGpt("entry bounds"));
     }
     // Checked first, so that nothing is taken from a damaged table.
     let mut crc = u32::MAX;
@@ -266,11 +278,23 @@ fn scan_gpt<B: BlockDevice>(
         return Err(VolumeError::BadGpt("entry checksum"));
     }
     for index in 0..entries as usize {
-        device.read_sector(table + index as u64 / 4, &mut sector)?;
-        let entry = &sector[index % 4 * size..][..size];
+        if index % 4 == 0 {
+            device.read_sector(table + index as u64 / 4, &mut sector)?;
+        }
+        found(device, index as u32 + 1, &sector[index % 4 * size..][..size])?;
+    }
+    Ok(())
+}
+
+fn scan_gpt<B: BlockDevice>(
+    device: &mut B,
+    found: &mut dyn FnMut(&VolumeInfo),
+) -> Result<(), VolumeError> {
+    let count = device.sector_count();
+    gpt_entries(device, &mut |device, number, entry| {
         let (start, last) = (u64_at(entry, 32), u64_at(entry, 40));
         if entry[..16] == [0; 16] || start < 2 || last < start || last >= count {
-            continue;
+            return Ok(());
         }
         let sectors = last - start + 1;
         let kind = if entry[..16] == ANDROID_EXPAND {
@@ -280,17 +304,17 @@ fn scan_gpt<B: BlockDevice>(
         };
         found(&VolumeInfo {
             table: Table::Gpt,
-            number: index as u32 + 1,
+            number,
             start,
             sectors,
             type_code: 0,
             kind,
         });
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
-/// The sectors of one volume, which cannot be written.
+/// The sectors of one volume, translated to absolute device LBAs.
 pub struct Window<B> {
     device: B,
     start: u64,
@@ -310,6 +334,22 @@ impl<B: BlockDevice> BlockDevice for Window<B> {
             return Err(BlockError::OutOfBounds);
         }
         self.device.read_sector(self.start + lba, buffer)
+    }
+
+    fn write_sector_data(&mut self, lba: u64, buffer: &Sector) -> Result<(), BlockError> {
+        let lba = lba.checked_sub(self.shift).ok_or(BlockError::OutOfBounds)?;
+        if lba >= self.sectors {
+            return Err(BlockError::OutOfBounds);
+        }
+        let absolute = self
+            .start
+            .checked_add(lba)
+            .ok_or(BlockError::OffsetOverflow)?;
+        self.device.write_sector_for_filesystem(absolute, buffer)
+    }
+
+    fn flush(&mut self) -> Result<(), BlockError> {
+        self.device.flush()
     }
 }
 
@@ -549,8 +589,53 @@ impl<B: BlockDevice> FileSystem for Volume<B> {
         }
     }
 
-    fn write(&mut self, _: &str, _: &[u8]) -> bool {
-        false
+    fn write(&mut self, path: &str, input: &[u8]) -> bool {
+        match &mut self.format {
+            Format::Fat32(fs) => FileSystem::write(fs, path, input),
+            _ => false,
+        }
+    }
+
+    fn append(&mut self, path: &str, input: &[u8]) -> bool {
+        match &mut self.format {
+            Format::Fat32(fs) => FileSystem::append(fs, path, input),
+            _ => false,
+        }
+    }
+
+    fn write_at(&mut self, path: &str, offset: u64, input: &[u8]) -> bool {
+        match &mut self.format {
+            Format::Fat32(fs) => FileSystem::write_at(fs, path, offset, input),
+            _ => false,
+        }
+    }
+
+    fn delete(&mut self, path: &str) -> bool {
+        match &mut self.format {
+            Format::Fat32(fs) => FileSystem::delete(fs, path),
+            _ => false,
+        }
+    }
+
+    fn create_directory(&mut self, path: &str) -> bool {
+        match &mut self.format {
+            Format::Fat32(fs) => FileSystem::create_directory(fs, path),
+            _ => false,
+        }
+    }
+
+    fn rename(&mut self, from: &str, to: &str) -> bool {
+        match &mut self.format {
+            Format::Fat32(fs) => FileSystem::rename(fs, from, to),
+            _ => false,
+        }
+    }
+
+    fn set_length(&mut self, path: &str, length: u64) -> bool {
+        match &mut self.format {
+            Format::Fat32(fs) => FileSystem::set_length(fs, path, length),
+            _ => false,
+        }
     }
 
     fn identity(&mut self, path: &str) -> Option<u64> {

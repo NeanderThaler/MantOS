@@ -52,6 +52,13 @@ bench = false
 [features]
 # The Samsung Galaxy Tab S instead of the Raspberry Pi; build for armv7a-none-eabi.
 tab = []
+emmc-exit-diagnostic = ["tab"]
+emmc-bootstrap-loader = ["emmc-exit-diagnostic"]
+emmc-bootstrap-payload = ["emmc-exit-diagnostic"]
+emmc-default-loader = ["emmc-bootstrap-loader"]
+emmc-default-runtime = ["tab"]
+emmc-runtime-trial-loader = ["emmc-bootstrap-loader"]
+emmc-runtime-trial-payload = ["tab"]
 # Compiles the one-record append into mantos-native-log. Off: the image only reads.
 native-log-write = []
 # Saves the Ethernet trial checkpoints of mantos-ethernet to the SD log.
