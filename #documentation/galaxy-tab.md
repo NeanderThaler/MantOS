@@ -226,7 +226,7 @@ In the running internal runtime, `kernel reload FILE [SHA256]` starts a checked 
 
 - MantOS goes only into the **recovery** partition (10 MB). Never write the bootloader, `EFS` or the boot partition.
 - MantOS does not touch the internal storage.
-- On the microSD card, normal FAT32 filesystem writes are allowed; FAT16 and exFAT are read-only. Raw sector writes remain limited to the prepared log and kernel files.
+- On the microSD card, normal FAT32 filesystem writes are allowed; FAT16 and exFAT are read-only. Raw sector writes remain limited to the prepared log and kernel files, except for the explicitly confirmed whole-image `SYS_SD_FLASH` operation. That operation streams through a fixed buffer without reload staging, refuses sources on the target card and oversized images, and does not restart MantOS or write BOOT, RECOVERY or eMMC. It is available through the SDK and `msh` as `sd flash FILE SERIAL CAPACITY`. After any attempt that could have written sectors, `/sd` is unmounted and the old FAT volume is discarded; pre-write rejections leave an existing mount intact.
 - Keep the TWRP image that was in the recovery partition, and put it back after the tests.
 - Every image restarts the tablet itself or arms the watchdog, and follows the two rules below.
 

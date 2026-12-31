@@ -14,6 +14,9 @@ mod heap;
 pub mod yaml;
 #[path = "../../../kernel/shared/src/message_abi.rs"]
 pub mod message_abi;
+#[path = "../../../kernel/shared/src/sd_flash_abi.rs"]
+pub mod sd_flash_abi;
+pub use sd_flash_abi::*;
 #[path = "../../../kernel/shared/src/audio_abi.rs"]
 pub mod audio_abi;
 pub mod audio;
@@ -153,6 +156,7 @@ const SYS_USB: u64 = 138;
 const SYS_NET_ADAPTER: u64 = 139;
 const SYS_WIFI_DRIVER: u64 = 140;
 const SYS_SATA: u64 = 149;
+const SYS_SD_FLASH: u64 = 150;
 const SYS_RUN_CONTEXT: u64 = 101;
 const SYS_ENVIRONMENT_COUNT: u64 = 102;
 const SYS_ENVIRONMENT: u64 = 103;
@@ -1548,6 +1552,22 @@ pub fn kernel_reload(path: &str, digest: Option<&[u8; 32]>) -> i64 {
     }
     let digest = digest.map_or(ZERO, |digest| pointer(digest.as_ptr()));
     signed_result(syscall2(SYS_KERNEL_RELOAD, pointer(buffer.as_ptr()), digest))
+}
+
+/// Flashes one raw image on the tablet after confirming its exact card.
+/// The report contains the image length, sector count and SHA-256.
+pub fn sd_flash(path: &str, serial: u32, sectors: u64, report: &mut SdFlashReport) -> i64 {
+    let mut buffer = [0u8; PATH_CAPACITY];
+    if !path_buffer(path, &mut buffer) {
+        return -1;
+    }
+    let confirmation = SdFlashConfirmation::new(serial, sectors);
+    signed_result(syscall3(
+        SYS_SD_FLASH,
+        pointer(buffer.as_ptr()),
+        pointer(core::ptr::addr_of!(confirmation)),
+        mut_pointer(report),
+    ))
 }
 
 pub fn write_file(path: &str, data: &[u8]) -> bool {
