@@ -3,8 +3,15 @@
 version = 4
 
 [[package]]
+name = "mantos-abi"
+version = "0.1.0"
+
+[[package]]
 name = "mantos-core"
 version = "0.1.0"
+dependencies = [
+ "mantos-abi",
+]
 
 [[package]]
 name = "mantos-qca9377"
@@ -16,11 +23,15 @@ dependencies = [
 [[package]]
 name = "mantos-sdk"
 version = "0.1.0"
+dependencies = [
+ "mantos-abi",
+]
 
 [[package]]
 name = "mantos-wifidriver"
 version = "0.1.0"
 dependencies = [
+ "mantos-abi",
  "mantos-core",
  "mantos-qca9377",
  "mantos-sdk",

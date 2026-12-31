@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "mantos-abi"
+version = "0.1.0"
+
+[[package]]
 name = "mantos-arm-smoke"
 version = "0.1.0"
 dependencies = [
@@ -12,6 +16,9 @@ dependencies = [
 [[package]]
 name = "mantos-core"
 version = "0.1.0"
+dependencies = [
+ "mantos-abi",
+]
 
 [[package]]
 name = "mantos-pi-kernel-fixture"

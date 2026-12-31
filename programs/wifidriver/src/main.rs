@@ -11,8 +11,8 @@
 use core::fmt::Write;
 use core::panic::PanicInfo;
 
-use mantos_core::net::wpa::wipe;
-use mantos_core::wifi::{
+use mantos_abi::net::wpa::wipe;
+use mantos_abi::wifi::{
     WifiCredentials, WifiNetwork, ERROR_LINK_LOST, STATE_CONNECTED, STATE_ERROR,
     STATE_IDLE, STATE_UNAVAILABLE,
 };
