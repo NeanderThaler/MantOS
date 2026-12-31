@@ -354,7 +354,7 @@ The SDK wrappers are `memory_map(length)`, `memory_unmap(address, length)`, and 
 | 139 | `SYS_NET_ADAPTER` | `request: in ptr` to `NetAdapterRequest` | Versioned copy-based access of one authorized module adapter. Returns `0` or a frame count, or a negative error. The Pi and the tablet answer `-9`. |
 | 140 | `SYS_WIFI_DRIVER` | `request: in ptr` to `WifiDriverRequest` | The [module of the Wi-Fi stick](qca9377-firmware.md#the-driver-as-a-module-pc) takes the commands of calls 84–87 and answers them. `0`, a command with its number, or a negative error: `-2` for every other program. The Pi and the tablet answer `-9`. |
 
-`UsbRequest` (40 bytes, alignment 8, in [usb_abi.rs](../kernel/shared/src/usb_abi.rs)) holds `version:u32` (1), `operation:u32`, `handle:u32`, `endpoint:u32`, `setup:[u8; 8]`, `buffer:u64` and `length:u64`. Only the process which the module manager runs for the module of [`devices.yml`](settings.md), or its replacement candidate, may call it; every operation is checked. The kernel owns all rings and DMA buffers and only copies between them and the caller's memory.
+`UsbRequest` (40 bytes, alignment 8, in [usb_abi.rs](../abi/src/usb_abi.rs)) holds `version:u32` (1), `operation:u32`, `handle:u32`, `endpoint:u32`, `setup:[u8; 8]`, `buffer:u64` and `length:u64`. Only the process which the module manager runs for the module of [`devices.yml`](settings.md), or its replacement candidate, may call it; every operation is checked. The kernel owns all rings and DMA buffers and only copies between them and the caller's memory.
 
 | Operation | Value | Does | Result |
 | --- | ---: | --- | --- |
@@ -374,7 +374,7 @@ Errors: `-1` invalid (also a refused request), `-2` not the module's process, `-
 
 Call 139, `SYS_NET_ADAPTER`, takes `request: in ptr` to `NetAdapterRequest` and returns `0` or a frame count, or a negative error. The Pi and the tablet answer `-9`.
 
-`NetAdapterRequest` is 40 bytes with alignment 8, in [net_adapter_abi.rs](../kernel/shared/src/net_adapter_abi.rs). It contains `version:u32` (1), `operation:u32`, `mac:[u8; 6]`, `reserved0:[u8; 2]`, `link:u32`, `reserved1:u32`, `buffer:u64` and `length:u64`. Reserved fields and fields not used by an operation must be zero. A MAC address must be nonzero, unicast and not all ones.
+`NetAdapterRequest` is 40 bytes with alignment 8, in [net_adapter_abi.rs](../abi/src/net_adapter_abi.rs). It contains `version:u32` (1), `operation:u32`, `mac:[u8; 6]`, `reserved0:[u8; 2]`, `link:u32`, `reserved1:u32`, `buffer:u64` and `length:u64`. Reserved fields and fields not used by an operation must be zero. A MAC address must be nonzero, unicast and not all ones.
 
 Only the current process of the module named by [`devices.yml`](settings.md), or its replacement candidate, may attach. One process owns the adapter at a time. `attach` (1) supplies `mac`; `link` (2) supplies `link` 0 for down or 1 for up; `detach` (5) releases it. Process exit detaches the adapter automatically. The module is used only while the wired adapter has no link, or when there is no wired adapter. Changing adapters starts DHCP and IPv6 configuration again and drops old connections.
 
@@ -384,7 +384,7 @@ Errors: `-1` invalid request, version, reserved field, MAC, batch or buffer; `-2
 
 ## Named services and shared memory
 
-Calls 70–77 and 135 use the fixed-width descriptors in [`message_abi.rs`](../kernel/shared/src/message_abi.rs), shared by the kernel and SDK. `Call`, `Receive`, and `Reply` contain a 32-byte name, pointers, lengths, timeout, and shared-handle fields. `MessageInfo` contains the request number, length, caller PID, shared handle, write flag, and shared byte length. `SharedInfo` contains handle, address, and requested length as three `u64` fields. `Share` contains one `u64` handle and is passed by pointer for map/unmap/discard, so ARMv6 does not truncate it. The request number in `MessageInfo` is authoritative on both targets. See [Named services and shared memory](messages.md).
+Calls 70–77 and 135 use the fixed-width descriptors in [`message_abi.rs`](../abi/src/message_abi.rs), shared by the kernel and SDK. `Call`, `Receive`, and `Reply` contain a 32-byte name, pointers, lengths, timeout, and shared-handle fields. `MessageInfo` contains the request number, length, caller PID, shared handle, write flag, and shared byte length. `SharedInfo` contains handle, address, and requested length as three `u64` fields. `Share` contains one `u64` handle and is passed by pointer for map/unmap/discard, so ARMv6 does not truncate it. The request number in `MessageInfo` is authoritative on both targets. See [Named services and shared memory](messages.md).
 
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |
@@ -402,7 +402,7 @@ Errors are `-1` `InvalidArgument`, `-2` `NoService`, `-3` `NameTaken`, `-4` `End
 
 ## Structures
 
-All structures use `repr(C)` in the [SDK ABI](../programs/sdk/src/abi.rs), except the audio records, which are defined in [`audio_abi.rs`](../kernel/shared/src/audio_abi.rs). Offsets and sizes below are bytes. Process snapshots contain only fixed-width `u64` fields, not pointers, and retain the same layout on x86-64 and ARMv6.
+All structures use `repr(C)` in the [SDK ABI](../programs/sdk/src/abi.rs), except the audio records, which are defined in [`audio_abi.rs`](../abi/src/audio_abi.rs). Offsets and sizes below are bytes. Process snapshots contain only fixed-width `u64` fields, not pointers, and retain the same layout on x86-64 and ARMv6.
 
 | Structure | Layout on both x86-64 and ARMv6 |
 | --- | --- |

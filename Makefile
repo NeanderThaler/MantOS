@@ -20,8 +20,9 @@ KERNEL64_BIN = $(KERNEL64_DIR)/kernel64.bin
 KERNEL64_SYS = $(KERNEL64_DIR)/kernel64.sys
 KERNEL64_ENTRY = $(KERNEL64_DIR)/src/arch/x86_64/entry.o
 KERNEL64_RS_SOURCES = $(wildcard $(KERNEL64_DIR)/src/*.rs $(KERNEL64_DIR)/src/arch/*.rs $(KERNEL64_DIR)/src/arch/x86_64/*.rs $(KERNEL64_DIR)/src/drivers/*.rs $(KERNEL64_DIR)/src/drivers/*/*.rs $(KERNEL64_DIR)/src/drivers/*/*/*.rs $(KERNEL64_DIR)/src/sched/*.rs $(KERNEL64_DIR)/src/fs/*.rs $(KERNEL64_DIR)/src/process/*.rs $(KERNEL64_DIR)/src/net/*.rs)
-SHARED_RS_SOURCES = $(wildcard kernel/shared/src/*.rs kernel/shared/src/net/*.rs)
-SHARED_MANIFEST = kernel/shared/Cargo.toml kernel/shared/Cargo.lock
+SHARED_RS_SOURCES = $(wildcard abi/src/*.rs abi/src/net/*.rs kernel/shared/src/*.rs kernel/shared/src/net/*.rs)
+SHARED_MANIFEST = abi/Cargo.toml abi/Cargo.lock kernel/shared/Cargo.toml kernel/shared/Cargo.lock
+SDK_SOURCES = $(wildcard programs/sdk/src/*.rs abi/src/*.rs abi/src/net/*.rs) programs/sdk/Cargo.toml programs/sdk/Cargo.lock abi/Cargo.toml abi/Cargo.lock
 # Crates of drivers which a kernel and a program can use.
 DRIVER_SOURCES = $(wildcard drivers/*/src/*.rs drivers/*/src/*/*.rs drivers/*/*.rs drivers/*/Cargo.toml)
 
@@ -29,122 +30,122 @@ MSH_DIR = programs/msh
 MSH_ELF = $(MSH_DIR)/target/x86_64-unknown-none/release/msh
 MSH_ENTRY = $(MSH_DIR)/target/entry.o
 # The library of all settings checks them with the rules of the kernel.
-SETTINGS_SOURCES = $(wildcard programs/settings/src/*.rs) programs/settings/Cargo.toml $(SHARED_RS_SOURCES) $(SHARED_MANIFEST)
-MSH_RS_SOURCES = $(wildcard $(MSH_DIR)/src/*.rs $(MSH_DIR)/../sdk/src/*.rs) $(SETTINGS_SOURCES)
+SETTINGS_SOURCES = $(wildcard programs/settings/src/*.rs) programs/settings/Cargo.toml programs/settings/Cargo.lock $(SHARED_RS_SOURCES) $(SHARED_MANIFEST)
+MSH_RS_SOURCES = $(wildcard $(MSH_DIR)/src/*.rs) $(SDK_SOURCES) $(SETTINGS_SOURCES)
 
 WORKER_DIR = programs/worker
 WORKER_ELF = $(WORKER_DIR)/target/x86_64-unknown-none/release/worker
 WORKER_ENTRY = $(WORKER_DIR)/target/entry.o
-WORKER_RS_SOURCES = $(wildcard $(WORKER_DIR)/src/*.rs $(WORKER_DIR)/../sdk/src/*.rs)
+WORKER_RS_SOURCES = $(wildcard $(WORKER_DIR)/src/*.rs) $(SDK_SOURCES)
 
 MESSAGES_DIR = programs/messages
 MESSAGES_ELF = $(MESSAGES_DIR)/target/x86_64-unknown-none/release/messages
 MESSAGES_ENTRY = $(MESSAGES_DIR)/target/entry.o
-MESSAGES_RS_SOURCES = $(wildcard $(MESSAGES_DIR)/src/*.rs $(MESSAGES_DIR)/../sdk/src/*.rs)
+MESSAGES_RS_SOURCES = $(wildcard $(MESSAGES_DIR)/src/*.rs) $(SDK_SOURCES)
 
 AUDIO_SERVICE_DIR = programs/audio-service
 AUDIO_SERVICE_ELF = $(AUDIO_SERVICE_DIR)/target/x86_64-unknown-none/release/audio-service
 AUDIO_SERVICE_ENTRY = $(AUDIO_SERVICE_DIR)/target/entry.o
-AUDIO_SERVICE_RS_SOURCES = $(wildcard $(AUDIO_SERVICE_DIR)/src/*.rs $(AUDIO_SERVICE_DIR)/../sdk/src/*.rs)
+AUDIO_SERVICE_RS_SOURCES = $(wildcard $(AUDIO_SERVICE_DIR)/src/*.rs) $(SDK_SOURCES)
 
 AUDIO_TONE_DIR = programs/audio-tone
 AUDIO_TONE_ELF = $(AUDIO_TONE_DIR)/target/x86_64-unknown-none/release/audio-tone
 AUDIO_TONE_ENTRY = $(AUDIO_TONE_DIR)/target/entry.o
-AUDIO_TONE_RS_SOURCES = $(wildcard $(AUDIO_TONE_DIR)/src/*.rs $(AUDIO_TONE_DIR)/../sdk/src/*.rs)
+AUDIO_TONE_RS_SOURCES = $(wildcard $(AUDIO_TONE_DIR)/src/*.rs) $(SDK_SOURCES)
 
 TESTMODULE_DIR = programs/testmodule
 TESTMODULE_ENTRY = $(TESTMODULE_DIR)/target/entry.o
 TESTMODULE_CURRENT = $(TESTMODULE_DIR)/target/x86_64-unknown-none/release/testmodule
 TESTMODULE_FALLBACK = $(TESTMODULE_DIR)/target/fallback/x86_64-unknown-none/release/testmodule
-TESTMODULE_RS_SOURCES = $(wildcard $(TESTMODULE_DIR)/src/*.rs $(TESTMODULE_DIR)/../sdk/src/*.rs)
+TESTMODULE_RS_SOURCES = $(wildcard $(TESTMODULE_DIR)/src/*.rs) $(SDK_SOURCES)
 
 HELLO_DIR = programs/hello
 HELLO_ELF = $(HELLO_DIR)/target/x86_64-unknown-none/release/hello
 HELLO_ENTRY = $(HELLO_DIR)/target/entry.o
-HELLO_RS_SOURCES = $(wildcard $(HELLO_DIR)/src/*.rs $(HELLO_DIR)/../sdk/src/*.rs)
+HELLO_RS_SOURCES = $(wildcard $(HELLO_DIR)/src/*.rs) $(SDK_SOURCES)
 
 LARGETEST_DIR = programs/largetest
 
 PARENT_DIR = programs/parent
 PARENT_ELF = $(PARENT_DIR)/target/x86_64-unknown-none/release/parent
 PARENT_ENTRY = $(PARENT_DIR)/target/entry.o
-PARENT_RS_SOURCES = $(wildcard $(PARENT_DIR)/src/*.rs $(PARENT_DIR)/../sdk/src/*.rs)
+PARENT_RS_SOURCES = $(wildcard $(PARENT_DIR)/src/*.rs) $(SDK_SOURCES)
 
 DESKTOP_DIR = programs/desktop
 DESKTOP_ELF = $(DESKTOP_DIR)/target/x86_64-unknown-none/release/desktop
 DESKTOP_ENTRY = $(DESKTOP_DIR)/target/entry.o
-DESKTOP_RS_SOURCES = $(wildcard $(DESKTOP_DIR)/src/*.rs $(DESKTOP_DIR)/../sdk/src/*.rs $(DESKTOP_DIR)/../gui/src/*.rs) $(SETTINGS_SOURCES)
+DESKTOP_RS_SOURCES = $(wildcard $(DESKTOP_DIR)/src/*.rs) $(SDK_SOURCES) $(wildcard $(DESKTOP_DIR)/../gui/src/*.rs) $(SETTINGS_SOURCES)
 
 CALCULATOR_DIR = programs/calculator
 CALCULATOR_ELF = $(CALCULATOR_DIR)/target/x86_64-unknown-none/release/calculator
 CALCULATOR_ENTRY = $(CALCULATOR_DIR)/target/entry.o
-CALCULATOR_RS_SOURCES = $(wildcard $(CALCULATOR_DIR)/src/*.rs $(CALCULATOR_DIR)/../sdk/src/*.rs $(CALCULATOR_DIR)/../gui/src/*.rs)
+CALCULATOR_RS_SOURCES = $(wildcard $(CALCULATOR_DIR)/src/*.rs) $(SDK_SOURCES) $(wildcard $(CALCULATOR_DIR)/../gui/src/*.rs)
 
 DESKTOP_COMMON_SOURCES = $(wildcard programs/desktop-common/src/*.rs) programs/desktop-common/Cargo.toml programs/desktop-common/Cargo.lock
 
 NOTEPAD_DIR = programs/notepad
 NOTEPAD_ELF = $(NOTEPAD_DIR)/target/x86_64-unknown-none/release/notepad
 NOTEPAD_ENTRY = $(NOTEPAD_DIR)/target/entry.o
-NOTEPAD_RS_SOURCES = $(wildcard $(NOTEPAD_DIR)/src/*.rs $(NOTEPAD_DIR)/../sdk/src/*.rs $(NOTEPAD_DIR)/../gui/src/*.rs) $(DESKTOP_COMMON_SOURCES)
+NOTEPAD_RS_SOURCES = $(wildcard $(NOTEPAD_DIR)/src/*.rs) $(SDK_SOURCES) $(wildcard $(NOTEPAD_DIR)/../gui/src/*.rs) $(DESKTOP_COMMON_SOURCES)
 
 EXPLORER_DIR = programs/explorer
 EXPLORER_ELF = $(EXPLORER_DIR)/target/x86_64-unknown-none/release/explorer
 EXPLORER_ENTRY = $(EXPLORER_DIR)/target/entry.o
-EXPLORER_RS_SOURCES = $(wildcard $(EXPLORER_DIR)/src/*.rs $(EXPLORER_DIR)/../sdk/src/*.rs $(EXPLORER_DIR)/../gui/src/*.rs) $(DESKTOP_COMMON_SOURCES)
+EXPLORER_RS_SOURCES = $(wildcard $(EXPLORER_DIR)/src/*.rs) $(SDK_SOURCES) $(wildcard $(EXPLORER_DIR)/../gui/src/*.rs) $(DESKTOP_COMMON_SOURCES)
 
 WIFI_DIR = programs/wifi
 WIFI_ELF = $(WIFI_DIR)/target/x86_64-unknown-none/release/wifi
 WIFI_ENTRY = $(WIFI_DIR)/target/entry.o
-WIFI_RS_SOURCES = $(wildcard $(WIFI_DIR)/src/*.rs $(WIFI_DIR)/../sdk/src/*.rs $(WIFI_DIR)/../gui/src/*.rs)
+WIFI_RS_SOURCES = $(wildcard $(WIFI_DIR)/src/*.rs) $(SDK_SOURCES) $(wildcard $(WIFI_DIR)/../gui/src/*.rs)
 
 TASKMANAGER_DIR = programs/taskmanager
 TASKMANAGER_ELF = $(TASKMANAGER_DIR)/target/x86_64-unknown-none/release/taskmanager
 TASKMANAGER_ENTRY = $(TASKMANAGER_DIR)/target/entry.o
-TASKMANAGER_RS_SOURCES = $(wildcard $(TASKMANAGER_DIR)/src/*.rs $(TASKMANAGER_DIR)/../sdk/src/*.rs $(TASKMANAGER_DIR)/../gui/src/*.rs)
+TASKMANAGER_RS_SOURCES = $(wildcard $(TASKMANAGER_DIR)/src/*.rs) $(SDK_SOURCES) $(wildcard $(TASKMANAGER_DIR)/../gui/src/*.rs)
 
 CONTROL_PANEL_DIR = programs/control-panel
 CONTROL_PANEL_ELF = $(CONTROL_PANEL_DIR)/target/x86_64-unknown-none/release/control-panel
 CONTROL_PANEL_ENTRY = $(CONTROL_PANEL_DIR)/target/entry.o
-CONTROL_PANEL_RS_SOURCES = $(wildcard $(CONTROL_PANEL_DIR)/src/*.rs $(CONTROL_PANEL_DIR)/../sdk/src/*.rs $(CONTROL_PANEL_DIR)/../gui/src/*.rs) $(DESKTOP_COMMON_SOURCES) $(SETTINGS_SOURCES)
+CONTROL_PANEL_RS_SOURCES = $(wildcard $(CONTROL_PANEL_DIR)/src/*.rs) $(SDK_SOURCES) $(wildcard $(CONTROL_PANEL_DIR)/../gui/src/*.rs) $(DESKTOP_COMMON_SOURCES) $(SETTINGS_SOURCES)
 
 TOP_DIR = programs/top
 TOP_ELF = $(TOP_DIR)/target/x86_64-unknown-none/release/top
 TOP_ENTRY = $(TOP_DIR)/target/entry.o
-TOP_RS_SOURCES = $(wildcard $(TOP_DIR)/src/*.rs $(TOP_DIR)/../sdk/src/*.rs)
+TOP_RS_SOURCES = $(wildcard $(TOP_DIR)/src/*.rs) $(SDK_SOURCES)
 
 STATUS_DIR = programs/status
 STATUS_ELF = $(STATUS_DIR)/target/x86_64-unknown-none/release/status
 STATUS_ENTRY = $(STATUS_DIR)/target/entry.o
-STATUS_RS_SOURCES = $(wildcard $(STATUS_DIR)/src/*.rs $(STATUS_DIR)/../sdk/src/*.rs)
+STATUS_RS_SOURCES = $(wildcard $(STATUS_DIR)/src/*.rs) $(SDK_SOURCES)
 
 NSLOOKUP_DIR = programs/nslookup
 NSLOOKUP_ELF = $(NSLOOKUP_DIR)/target/x86_64-unknown-none/release/nslookup
 NSLOOKUP_ENTRY = $(NSLOOKUP_DIR)/target/entry.o
-NSLOOKUP_RS_SOURCES = $(wildcard $(NSLOOKUP_DIR)/src/*.rs $(NSLOOKUP_DIR)/../sdk/src/*.rs)
+NSLOOKUP_RS_SOURCES = $(wildcard $(NSLOOKUP_DIR)/src/*.rs) $(SDK_SOURCES)
 CONSOLE_DIR = programs/console
 CONSOLE_ELF = $(CONSOLE_DIR)/target/x86_64-unknown-none/release/console
 CONSOLE_ENTRY = $(CONSOLE_DIR)/target/entry.o
-CONSOLE_RS_SOURCES = $(wildcard $(CONSOLE_DIR)/src/*.rs $(CONSOLE_DIR)/../sdk/src/*.rs)
+CONSOLE_RS_SOURCES = $(wildcard $(CONSOLE_DIR)/src/*.rs) $(SDK_SOURCES)
 
 PING_DIR = programs/ping
 PING_ELF = $(PING_DIR)/target/x86_64-unknown-none/release/ping
 PING_ENTRY = $(PING_DIR)/target/entry.o
-PING_RS_SOURCES = $(wildcard $(PING_DIR)/src/*.rs $(PING_DIR)/../sdk/src/*.rs)
+PING_RS_SOURCES = $(wildcard $(PING_DIR)/src/*.rs) $(SDK_SOURCES)
 
 FETCH_DIR = programs/fetch
 FETCH_ELF = $(FETCH_DIR)/target/x86_64-unknown-none/release/fetch
 FETCH_ENTRY = $(FETCH_DIR)/target/entry.o
-FETCH_RS_SOURCES = $(wildcard $(FETCH_DIR)/src/*.rs $(FETCH_DIR)/../sdk/src/*.rs)
+FETCH_RS_SOURCES = $(wildcard $(FETCH_DIR)/src/*.rs) $(SDK_SOURCES)
 
 LOAD_DIR = programs/load
 LOAD_ELF = $(LOAD_DIR)/target/x86_64-unknown-none/release/load
 LOAD_ENTRY = $(LOAD_DIR)/target/entry.o
-LOAD_RS_SOURCES = $(wildcard $(LOAD_DIR)/src/*.rs $(LOAD_DIR)/../sdk/src/*.rs)
+LOAD_RS_SOURCES = $(wildcard $(LOAD_DIR)/src/*.rs) $(SDK_SOURCES)
 
 DEMO_DIR = programs/demo
 DEMO_ELF = $(DEMO_DIR)/target/x86_64-unknown-none/release/demo
 DEMO_ENTRY = $(DEMO_DIR)/target/entry.o
-DEMO_RS_SOURCES = $(wildcard $(DEMO_DIR)/src/*.rs $(DEMO_DIR)/../sdk/src/*.rs)
+DEMO_RS_SOURCES = $(wildcard $(DEMO_DIR)/src/*.rs) $(SDK_SOURCES)
 
 WEBSERVER_DIR = programs/webserver
 WEBSERVER_ELF = $(WEBSERVER_DIR)/target/x86_64-unknown-none/release/webserver
@@ -153,27 +154,27 @@ WEBSERVER_ENTRY = $(WEBSERVER_DIR)/target/entry.o
 FILESERVER_DIR = programs/fileserver
 FILESERVER_ELF = $(FILESERVER_DIR)/target/x86_64-unknown-none/release/fileserver
 FILESERVER_ENTRY = $(FILESERVER_DIR)/target/entry.o
-FILESERVER_RS_SOURCES = $(wildcard $(FILESERVER_DIR)/src/*.rs $(FILESERVER_DIR)/../sdk/src/*.rs)
+FILESERVER_RS_SOURCES = $(wildcard $(FILESERVER_DIR)/src/*.rs) $(SDK_SOURCES)
 
 TELNETD_DIR = programs/telnetd
 TELNETD_ELF = $(TELNETD_DIR)/target/x86_64-unknown-none/release/telnetd
 TELNETD_ENTRY = $(TELNETD_DIR)/target/entry.o
-TELNETD_RS_SOURCES = $(wildcard $(TELNETD_DIR)/src/*.rs $(TELNETD_DIR)/../sdk/src/*.rs)
+TELNETD_RS_SOURCES = $(wildcard $(TELNETD_DIR)/src/*.rs) $(SDK_SOURCES)
 
 PASSWD_DIR = programs/passwd
 PASSWD_ELF = $(PASSWD_DIR)/target/x86_64-unknown-none/release/passwd
 PASSWD_ENTRY = $(PASSWD_DIR)/target/entry.o
-PASSWD_RS_SOURCES = $(wildcard $(PASSWD_DIR)/src/*.rs $(PASSWD_DIR)/../sdk/src/*.rs)
+PASSWD_RS_SOURCES = $(wildcard $(PASSWD_DIR)/src/*.rs) $(SDK_SOURCES)
 
 TUNNEL_DIR = programs/tunnel
 TUNNEL_ELF = $(TUNNEL_DIR)/target/x86_64-unknown-none/release/tunnel
 TUNNEL_ENTRY = $(TUNNEL_DIR)/target/entry.o
-TUNNEL_RS_SOURCES = $(wildcard $(TUNNEL_DIR)/src/*.rs $(TUNNEL_DIR)/../sdk/src/*.rs)
+TUNNEL_RS_SOURCES = $(wildcard $(TUNNEL_DIR)/src/*.rs) $(SDK_SOURCES)
 
 MRUSTC_DIR = programs/mrustc
 MRUSTC_ELF = $(MRUSTC_DIR)/target/x86_64-unknown-none/release/mrustc
 MRUSTC_ENTRY = $(MRUSTC_DIR)/target/entry.o
-MRUSTC_RS_SOURCES = $(wildcard $(MRUSTC_DIR)/src/*.rs $(MRUSTC_DIR)/../sdk/src/*.rs)
+MRUSTC_RS_SOURCES = $(wildcard $(MRUSTC_DIR)/src/*.rs) $(SDK_SOURCES)
 
 # -g: Use debugging symbols in gcc
 CFLAGS = -g -Os -ffreestanding -Wall -funsigned-char -Wextra -fno-exceptions -m32 -fno-rtti -Wwrite-strings -fno-pic -fno-pie -ffunction-sections -fdata-sections $(if $(filter 1,$(CC_SUPPORTS_SAFE_FLAGS)),-fno-stack-protector -fcf-protection=none)
@@ -360,7 +361,7 @@ $(WIFIDRIVER_ENTRY): $(WIFIDRIVER_DIR)/../sdk/src/entry.asm
 	mkdir -p $(WIFIDRIVER_DIR)/target
 	nasm -f elf64 $< -o $@
 
-$(WIFIDRIVER_ELF): $(wildcard $(WIFIDRIVER_DIR)/src/*.rs $(WIFIDRIVER_DIR)/../sdk/src/*.rs drivers/qca9377/src/*.rs drivers/qca9377/src/station/*.rs kernel/shared/src/*.rs kernel/shared/src/net/*.rs) $(WIFIDRIVER_ENTRY) $(WIFIDRIVER_DIR)/../sdk/linker.ld $(WIFIDRIVER_DIR)/Cargo.toml $(WIFIDRIVER_DIR)/.cargo/config.toml
+$(WIFIDRIVER_ELF): $(wildcard $(WIFIDRIVER_DIR)/src/*.rs) $(SDK_SOURCES) $(SHARED_RS_SOURCES) $(SHARED_MANIFEST) $(wildcard drivers/qca9377/src/*.rs drivers/qca9377/src/station/*.rs) $(WIFIDRIVER_ENTRY) $(WIFIDRIVER_DIR)/../sdk/linker.ld $(WIFIDRIVER_DIR)/Cargo.toml $(WIFIDRIVER_DIR)/.cargo/config.toml
 	cd $(WIFIDRIVER_DIR) && cargo build --release --locked
 
 # A program of several MiB, only for the tests.
