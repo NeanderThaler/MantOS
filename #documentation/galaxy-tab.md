@@ -214,6 +214,14 @@ verified a normal LineageOS boot. Its full-partition SHA-256 checks matched the
 original `BOOT` and `RECOVERY`. This was a recovery trial, not a complete restore
 test from the PC backups. The microSD card was removed for the trial.
 
+## Pinned internal boot on the SM-T805
+
+An owner-approved trial of the `0140e015` loader and slot B pair passed: after full shutdown and USB disconnect, Power alone started MantOS from internal FAT32 (slot B, generation 4). Authenticated Telnet and HTTP answered, and USB serial enumerated. The original TWRP hash was verified after the BOOT write; booting TWRP from that configuration and restoring BOOT through Download Mode were not retested. The earlier `0140e011` temporary RECOVERY trial reached the first UI frame and returned to LineageOS. These are results for the tested images, not a hardware run of this rebased source.
+
+Build privately with `python3 kernel/arm/tab/build.py --emmc-default-candidate-sm-t805 PRIVATE_PLAN --out NEW_PRIVATE_DIRECTORY --run-id RUN`. Generate the plan with [make_tablet_bootstrap_plan.py](../tools/make_tablet_bootstrap_plan.py) from independently verified p22 geometry, GPT GUIDs and LBA0 SHA-256. The loader checks both GPT copies before opening FAT32 and only boots an image matching the build-time pin. Its companion runtime belongs at `MantOS/kernel/a.img` or `b.img` on the dedicated volume, with the corresponding `.rec` from [make_tablet_slot_record.py](../tools/make_tablet_slot_record.py). Neither image writes internal sectors. `--wifi FIRMWARE_DIR` and `--env PRIVATE_ENV` apply only to the runtime; keep private plans, firmware and network-enabled images out of Git. The read-only `--emmc-runtime-trial-sm-t805` build is for a separate authorized temporary RECOVERY test and returns to Android; it is not a default loader.
+
+In the running internal runtime, `kernel reload FILE [SHA256]` starts a checked image already accessible to MantOS, in RAM only, after USB DMA stops. It does not update the pinned cold-boot image. An invalid or missing pinned slot, or a warm re-entry after a detected failure, parks without a software reset; use the bootloader's hardware keys for RECOVERY or Download Mode. Do not assume a hung or parked device can always be recovered without a verified independent route. [#140](https://github.com/NeanderThaler/MantOS/issues/140) and [#141](https://github.com/NeanderThaler/MantOS/issues/141) remain open: persistent updates, runtime-health rollback and the remaining recovery and power gates are not delivered here. The one-time BOOT authorization was not standing permission to write it again.
+
 ## Rules
 
 - MantOS goes only into the **recovery** partition (10 MB). Never write the bootloader, `EFS` or the boot partition.

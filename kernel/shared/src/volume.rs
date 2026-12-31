@@ -219,7 +219,7 @@ pub fn scan<B: BlockDevice>(
     Ok(())
 }
 
-fn crc32(mut crc: u32, bytes: &[u8]) -> u32 {
+pub(crate) fn crc32(mut crc: u32, bytes: &[u8]) -> u32 {
     for &byte in bytes {
         crc ^= u32::from(byte);
         for _ in 0..8 {
@@ -229,14 +229,12 @@ fn crc32(mut crc: u32, bytes: &[u8]) -> u32 {
     crc
 }
 
-/// The primary GPT, with its checksums.
-fn scan_gpt<B: BlockDevice>(
+pub(crate) fn read_gpt_header<B: BlockDevice>(
     device: &mut B,
-    found: &mut dyn FnMut(&VolumeInfo),
-) -> Result<(), VolumeError> {
-    let count = device.sector_count();
+    lba: u64,
+) -> Result<Sector, VolumeError> {
     let mut header = [0; SECTOR_SIZE];
-    device.read_sector(1, &mut header)?;
+    device.read_sector(lba, &mut header)?;
     let length = u32_at(&header, 12) as usize;
     if &header[..8] != b"EFI PART" || !(92..=SECTOR_SIZE).contains(&length) {
         return Err(VolumeError::BadGpt("header"));
@@ -247,11 +245,25 @@ fn scan_gpt<B: BlockDevice>(
     if !crc32(u32::MAX, &checked[..length]) != expected {
         return Err(VolumeError::BadGpt("header checksum"));
     }
+    Ok(header)
+}
+
+/// Visits primary GPT entries only, without reading their volume contents.
+pub fn gpt_entries<B: BlockDevice>(
+    device: &mut B,
+    found: &mut dyn FnMut(&mut B, u32, &[u8]) -> Result<(), VolumeError>,
+) -> Result<(), VolumeError> {
+    let header = read_gpt_header(device, 1)?;
     let table = u64_at(&header, 72);
     let entries = u32_at(&header, 80);
     let size = u32_at(&header, 84) as usize;
     if size != 128 || entries > GPT_ENTRIES {
         return Err(VolumeError::BadGpt("entry size"));
+    }
+    if table < 2 || table.checked_add(u64::from(entries).div_ceil(4))
+        .is_none_or(|end| end > device.sector_count())
+    {
+        return Err(VolumeError::BadGpt("entry bounds"));
     }
     // Checked first, so that nothing is taken from a damaged table.
     let mut crc = u32::MAX;
@@ -266,11 +278,23 @@ fn scan_gpt<B: BlockDevice>(
         return Err(VolumeError::BadGpt("entry checksum"));
     }
     for index in 0..entries as usize {
-        device.read_sector(table + index as u64 / 4, &mut sector)?;
-        let entry = &sector[index % 4 * size..][..size];
+        if index % 4 == 0 {
+            device.read_sector(table + index as u64 / 4, &mut sector)?;
+        }
+        found(device, index as u32 + 1, &sector[index % 4 * size..][..size])?;
+    }
+    Ok(())
+}
+
+fn scan_gpt<B: BlockDevice>(
+    device: &mut B,
+    found: &mut dyn FnMut(&VolumeInfo),
+) -> Result<(), VolumeError> {
+    let count = device.sector_count();
+    gpt_entries(device, &mut |device, number, entry| {
         let (start, last) = (u64_at(entry, 32), u64_at(entry, 40));
         if entry[..16] == [0; 16] || start < 2 || last < start || last >= count {
-            continue;
+            return Ok(());
         }
         let sectors = last - start + 1;
         let kind = if entry[..16] == ANDROID_EXPAND {
@@ -280,14 +304,14 @@ fn scan_gpt<B: BlockDevice>(
         };
         found(&VolumeInfo {
             table: Table::Gpt,
-            number: index as u32 + 1,
+            number,
             start,
             sectors,
             type_code: 0,
             kind,
         });
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 /// The sectors of one volume, which cannot be written.
