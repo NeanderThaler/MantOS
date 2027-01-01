@@ -1,6 +1,6 @@
 #![no_std]
 
-#[cfg(test)]
+#[cfg(any(test, feature = "std-https"))]
 extern crate std;
 #[cfg(any(test, feature = "alloc"))]
 extern crate alloc;
@@ -10,24 +10,17 @@ pub mod thread;
 #[cfg(any(test, all(feature = "alloc", target_os = "none")))]
 mod heap;
 
-#[path = "../../../kernel/shared/src/yaml.rs"]
-pub mod yaml;
-#[path = "../../../kernel/shared/src/message_abi.rs"]
-pub mod message_abi;
-#[path = "../../../kernel/shared/src/audio_abi.rs"]
-pub mod audio_abi;
+pub use mantos_abi::yaml;
+pub use mantos_abi::message_abi;
+pub use mantos_abi::audio_abi;
 pub mod audio;
-#[path = "../../../kernel/shared/src/usb_abi.rs"]
-pub mod usb_abi;
+pub use mantos_abi::usb_abi;
 pub mod usb;
-#[path = "../../../kernel/shared/src/net_adapter_abi.rs"]
-pub mod net_adapter_abi;
+pub use mantos_abi::net_adapter_abi;
 pub mod net_adapter;
-#[path = "../../../kernel/shared/src/wifi_driver_abi.rs"]
-pub mod wifi_driver_abi;
+pub use mantos_abi::wifi_driver_abi;
 pub mod wifi_driver;
-#[path = "../../../kernel/shared/src/time.rs"]
-pub mod time;
+pub use mantos_abi::time;
 
 pub mod password;
 
@@ -153,7 +146,8 @@ const SYS_USB: u64 = 138;
 const SYS_NET_ADAPTER: u64 = 139;
 const SYS_WIFI_DRIVER: u64 = 140;
 const SYS_SATA: u64 = 149;
-const SYS_KERNEL_USB: u64 = 150;
+const SYS_EXECUTABLE_PATH: u64 = 150;
+const SYS_KERNEL_USB: u64 = 151;
 const SYS_RUN_CONTEXT: u64 = 101;
 const SYS_ENVIRONMENT_COUNT: u64 = 102;
 const SYS_ENVIRONMENT: u64 = 103;
@@ -269,6 +263,12 @@ mod abi;
 pub mod dns;
 #[cfg(any(test, feature = "alloc"))]
 pub mod http;
+#[cfg(feature = "std-https")]
+pub mod fetch;
+#[cfg(feature = "std-https")]
+pub mod https;
+#[cfg(feature = "std-https")]
+mod https_tls;
 pub mod service;
 pub mod module;
 pub mod tcp;
@@ -831,6 +831,20 @@ pub fn environment(index: usize, output: &mut [u8]) -> Option<usize> {
     let result = syscall3(
         SYS_ENVIRONMENT,
         from_usize(index),
+        mut_pointer(output.as_mut_ptr()),
+        from_usize(output.len()),
+    );
+    let length = length_result(result)?;
+    (length < output.len()).then_some(length)
+}
+
+/// Copies the full path used to start this process and returns its length.
+pub fn executable_path(output: &mut [u8]) -> Option<usize> {
+    if output.len() > PATH_CAPACITY || output.is_empty() {
+        return None;
+    }
+    let result = syscall2(
+        SYS_EXECUTABLE_PATH,
         mut_pointer(output.as_mut_ptr()),
         from_usize(output.len()),
     );

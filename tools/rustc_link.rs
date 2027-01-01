@@ -2,6 +2,7 @@
 //! Allocated sections become page-separated RX, R, and RW load segments.
 
 mod rustc_archive;
+mod rustc_eh;
 
 use std::collections::BTreeMap;
 use std::env;
@@ -38,6 +39,7 @@ const SHF_GNU_RETAIN: u64 = 0x20_0000;
 const SUPPORTED_ALLOC_FLAGS: u64 =
     SHF_WRITE | SHF_ALLOC | SHF_EXECINSTR | SHF_MERGE | SHF_STRINGS | SHF_GNU_RETAIN;
 const STB_GLOBAL: u8 = 1;
+const STB_WEAK: u8 = 2;
 const SHN_UNDEF: u16 = 0;
 const SHN_ABS: u16 = 0xfff1;
 const SHN_COMMON: u16 = 0xfff2;
@@ -45,9 +47,12 @@ const PF_X: u32 = 1;
 const PF_W: u32 = 2;
 const PF_R: u32 = 4;
 const R_X86_64_NONE: u32 = 0;
+const R_X86_64_64: u32 = 1;
 const R_X86_64_PC32: u32 = 2;
 const R_X86_64_PLT32: u32 = 4;
 const R_X86_64_GOTPCREL: u32 = 9;
+const R_X86_64_32: u32 = 10;
+const R_X86_64_32S: u32 = 11;
 const R_X86_64_PC64: u32 = 24;
 
 type Result<T> = std::result::Result<T, String>;
@@ -153,25 +158,49 @@ fn exports<'a>(object: &'a Object<'_>) -> impl Iterator<Item = &'a Symbol> {
         .iter()
         .flat_map(|table| &table.symbols)
         .filter(|symbol| {
-            symbol.binding == STB_GLOBAL && symbol.shndx != SHN_UNDEF && !symbol.name.is_empty()
+            matches!(symbol.binding, STB_GLOBAL | STB_WEAK)
+                && symbol.shndx != SHN_UNDEF
+                && !symbol.name.is_empty()
         })
+}
+
+fn starts<'a>(object: &'a Object<'_>) -> impl Iterator<Item = &'a Symbol> {
+    object
+        .symtabs
+        .iter()
+        .flat_map(|table| &table.symbols)
+        .filter(|symbol| symbol.name == "_start" && symbol.shndx != SHN_UNDEF)
 }
 
 fn resolve<'a>(objects: &'a [Object<'_>]) -> Result<(Vec<usize>, Definitions<'a>)> {
     // Index providers, but only follow relocations in members we actually pull in.
-    let mut providers = BTreeMap::new();
+    let mut strong = BTreeMap::new();
+    let mut weak = BTreeMap::new();
     for (index, object) in objects.iter().enumerate().skip(1) {
         for symbol in exports(object) {
-            providers
-                .entry(symbol.name.as_str())
-                .and_modify(|provider| *provider = None)
-                .or_insert(Some(index));
+            let name = symbol.name.as_str();
+            if symbol.binding == STB_WEAK {
+                weak.entry(name).or_insert(index);
+            } else {
+                strong
+                    .entry(name)
+                    .and_modify(|provider| *provider = None)
+                    .or_insert(Some(index));
+            }
         }
     }
     let mut selected = vec![0];
     let mut included = vec![false; objects.len()];
     included[0] = true;
-    let mut definitions = BTreeMap::new();
+    if starts(&objects[0]).next().is_none() {
+        let entry = strong
+            .get("_start")
+            .ok_or("no defined _start symbol; provide an entry or a startup archive")?
+            .ok_or("ambiguous archive symbol _start")?;
+        selected.push(entry);
+        included[entry] = true;
+    }
+    let mut definitions = Definitions::new();
     let mut cursor = 0;
     while cursor < selected.len() {
         let index = selected[cursor];
@@ -179,12 +208,16 @@ fn resolve<'a>(objects: &'a [Object<'_>]) -> Result<(Vec<usize>, Definitions<'a>
         let object = &objects[index];
         validate_sections(object)?;
         for symbol in exports(object) {
-            if definitions
-                .insert(symbol.name.as_str(), (index, symbol))
-                .is_some()
-            {
-                return Err(format!("multiple definitions of symbol {}", symbol.name));
+            let name = symbol.name.as_str();
+            if let Some((_, previous)) = definitions.get(name) {
+                if symbol.binding == STB_WEAK {
+                    continue;
+                }
+                if previous.binding == STB_GLOBAL {
+                    return Err(format!("multiple definitions of symbol {name}"));
+                }
             }
+            definitions.insert(name, (index, symbol));
         }
         visit_relocations(object, |rel| {
             let symbol = rel.symbol;
@@ -192,18 +225,32 @@ fn resolve<'a>(objects: &'a [Object<'_>]) -> Result<(Vec<usize>, Definitions<'a>
                 return Ok(());
             }
             let name = symbol.name.as_str();
+            // A weak reference alone does not pull an archive member in.
+            if symbol.binding == STB_WEAK && !name.is_empty() {
+                return Ok(());
+            }
             if symbol.binding != STB_GLOBAL || name.is_empty() {
                 return Err(format!("undefined symbol {name:?} is not a named global"));
             }
-            if !matches!(definitions.get(name), Some((0, _))) {
-                let provider = providers
-                    .get(name)
-                    .ok_or_else(|| format!("undefined symbol {name}"))?
-                    .ok_or_else(|| format!("ambiguous archive symbol {name}"))?;
-                if !included[provider] {
-                    included[provider] = true;
-                    selected.push(provider);
+            if matches!(name, "__etext" | "__executable_start" | "__eh_frame") {
+                return Ok(());
+            }
+            let defined = definitions.get(name);
+            if matches!(defined, Some((0, symbol)) if symbol.binding == STB_GLOBAL) {
+                return Ok(());
+            }
+            let provider = match strong.get(name) {
+                Some(provider) => {
+                    provider.ok_or_else(|| format!("ambiguous archive symbol {name}"))?
                 }
+                None if defined.is_some() => return Ok(()),
+                None => *weak
+                    .get(name)
+                    .ok_or_else(|| format!("undefined symbol {name}"))?,
+            };
+            if !included[provider] {
+                included[provider] = true;
+                selected.push(provider);
             }
             Ok(())
         })?;
@@ -219,9 +266,19 @@ fn link_objects(bytes: &[u8], archives: &[Vec<u8>]) -> Result<Vec<u8>> {
         }
     }
     let (selected, definitions) = resolve(&objects)?;
-    let (mut groups, placements) = layout(&objects, &selected)?;
-    let entry = entry_point(&objects[0], &groups, &placements[0])?;
+    let runtime = starts(&objects[0]).next().is_none() && definitions.contains_key("main");
+    let (mut groups, placements) = layout(&objects, &selected, runtime)?;
+    let owner = if starts(&objects[0]).next().is_some() {
+        0
+    } else {
+        definitions["_start"].0
+    };
+    let entry = entry_point(&objects[owner], &groups, &placements[owner])?;
     apply_relocations(&objects, &selected, &definitions, &placements, &mut groups)?;
+    if owner != 0 {
+        // The runtime startup code exits instead of returning.
+        return assemble(&groups, entry);
+    }
     // Like sdk/entry.asm: cld; call _start; mov rdi,rax; xor eax,eax; int 0x80.
     let displacement = i32::try_from(entry as i64 - (IMAGE_BASE as i64 + 6))
         .map_err(|_| "entry is out of range")?;
@@ -408,12 +465,16 @@ fn validate_sections(object: &Object) -> Result<()> {
 
 type Placements = Vec<Option<Placement>>;
 
-fn layout(objects: &[Object], selected: &[usize]) -> Result<(Vec<Group>, Vec<Placements>)> {
-    let mut groups: Vec<Group> = (0..3)
+fn layout(
+    objects: &[Object],
+    selected: &[usize],
+    runtime: bool,
+) -> Result<(Vec<Group>, Vec<Placements>)> {
+    let mut groups: Vec<Group> = (0..4)
         .map(|index| Group {
             flags: match index {
                 0 => PF_R | PF_X,
-                1 => PF_R,
+                1 | 3 => PF_R,
                 _ => PF_R | PF_W,
             },
             base: 0,
@@ -425,9 +486,10 @@ fn layout(objects: &[Object], selected: &[usize]) -> Result<(Vec<Group>, Vec<Pla
     for &id in selected {
         placements[id].resize(objects[id].sections.len(), None);
     }
-    let mut next = IMAGE_BASE;
+    let mut next = if runtime { 0x1000_0000 } else { IMAGE_BASE };
+    let limit = image_limit(next);
 
-    for group_index in 0..3 {
+    for group_index in 0..4 {
         let indices: Vec<_> = selected
             .iter()
             .flat_map(|&id| {
@@ -439,7 +501,11 @@ fn layout(objects: &[Object], selected: &[usize]) -> Result<(Vec<Group>, Vec<Pla
             })
             .filter(|(_, section)| section.flags & SHF_ALLOC != 0)
             .filter(|(_, section)| {
-                let group = if section.flags & SHF_EXECINSTR != 0 {
+                let group = if section.name == ".eh_frame"
+                    && section.flags & (SHF_WRITE | SHF_EXECINSTR) == 0
+                {
+                    3
+                } else if section.flags & SHF_EXECINSTR != 0 {
                     0
                 } else if section.flags & SHF_WRITE != 0 {
                     2
@@ -467,8 +533,8 @@ fn layout(objects: &[Object], selected: &[usize]) -> Result<(Vec<Group>, Vec<Pla
             let end = cursor
                 .checked_add(section.size)
                 .ok_or_else(|| "section address overflow".to_string())?;
-            if end > IMAGE_END {
-                return Err("linked image exceeds the 1 MiB small-image range".into());
+            if end > limit {
+                return Err("linked image exceeds its address range".into());
             }
             if section.kind != SHT_NOBITS && section.size != 0 {
                 file_size = file_size.max(
@@ -516,20 +582,11 @@ fn layout(objects: &[Object], selected: &[usize]) -> Result<(Vec<Group>, Vec<Pla
 }
 
 fn entry_point(object: &Object, groups: &[Group], placements: &[Option<Placement>]) -> Result<u64> {
-    let mut found = None;
-    for (table_index, table) in object.symtabs.iter().enumerate() {
-        for (symbol_index, symbol) in table.symbols.iter().enumerate() {
-            if symbol.name == "_start" && symbol.shndx != SHN_UNDEF {
-                if found.is_some() {
-                    return Err("multiple defined _start symbols".into());
-                }
-                found = Some((table_index, symbol_index));
-            }
-        }
+    let mut entries = starts(object);
+    let symbol = entries.next().ok_or("no defined _start symbol")?;
+    if entries.next().is_some() {
+        return Err("multiple defined _start symbols".into());
     }
-    let (table_index, symbol_index) = found
-        .ok_or_else(|| "no defined _start symbol; provide a self-contained entry".to_string())?;
-    let symbol = &object.symtabs[table_index].symbols[symbol_index];
     let section_index = symbol.shndx as usize;
     let section = object
         .sections
@@ -607,8 +664,9 @@ fn visit_relocations(
                 continue;
             }
             let width: usize = match kind {
+                R_X86_64_32 | R_X86_64_32S => 4,
                 R_X86_64_PC32 | R_X86_64_PLT32 | R_X86_64_GOTPCREL => 4,
-                R_X86_64_PC64 => 8,
+                R_X86_64_64 | R_X86_64_PC64 => 8,
                 _ => return Err(format!("unsupported x86-64 relocation type {kind}")),
             };
             let relocation_end = offset
@@ -637,6 +695,29 @@ fn visit_relocations(
     Ok(())
 }
 
+fn got_base(groups: &[Group]) -> Result<u64> {
+    let (last_end, reserve) = {
+        let last = groups
+            .iter()
+            .filter(|g| !g.memory.is_empty())
+            .last()
+            .ok_or("no segments")?;
+        let frame = &groups[3];
+        let reserve = if frame.memory.is_empty() {
+            0
+        } else {
+            rustc_eh::header_size(&frame.memory)? as u64
+        };
+        (
+            last.base
+                .checked_add(last.memory.len() as u64)
+                .ok_or("segment address overflow")?,
+            reserve,
+        )
+    };
+    align_up(last_end + reserve, PAGE_SIZE)
+}
+
 fn apply_relocations(
     objects: &[Object],
     selected: &[usize],
@@ -645,12 +726,8 @@ fn apply_relocations(
     groups: &mut Vec<Group>,
 ) -> Result<()> {
     // Place the read-only GOT after all existing segments so their addresses stay fixed.
-    let last = groups
-        .iter()
-        .filter(|g| !g.memory.is_empty())
-        .last()
-        .ok_or("no segments")?;
-    let base = align_up(last.base + last.memory.len() as u64, PAGE_SIZE)?;
+    let base = got_base(groups)?;
+    let limit = image_limit(groups[0].base);
     let mut got = Vec::new();
     let mut slots = BTreeMap::new();
     for &id in selected {
@@ -665,12 +742,20 @@ fn apply_relocations(
             } = rel;
             let placement =
                 placements[id][target_index].ok_or("relocation target was discarded")?;
-            let (owner, symbol) = if symbol.shndx == SHN_UNDEF {
-                definitions[symbol.name.as_str()]
+            let (owner, symbol) = if symbol.binding == STB_WEAK || symbol.shndx == SHN_UNDEF {
+                definitions
+                    .get(symbol.name.as_str())
+                    .copied()
+                    .unwrap_or((id, symbol))
             } else {
                 (id, symbol)
             };
-            let symbol_address = symbol_address(symbol, &objects[owner], &placements[owner])?;
+            let symbol_address = match (symbol.shndx, symbol.name.as_str()) {
+                (SHN_UNDEF, "__executable_start") => groups[0].base,
+                (SHN_UNDEF, "__etext") => groups[0].base + groups[0].memory.len() as u64,
+                (SHN_UNDEF, "__eh_frame") if !groups[3].memory.is_empty() => groups[3].base,
+                _ => symbol_address(symbol, &objects[owner], &placements[owner])?,
+            };
             let place = placement
                 .address
                 .checked_add(offset)
@@ -681,14 +766,15 @@ fn apply_relocations(
                     got.extend_from_slice(&symbol_address.to_le_bytes());
                     address
                 });
-                if *slot + 8 > IMAGE_END {
-                    return Err("GOT exceeds the small-image range".into());
+                if *slot + 8 > limit {
+                    return Err("GOT exceeds the image range".into());
                 }
                 *slot
             } else {
                 symbol_address
             };
-            let value = address as i128 + addend as i128 - place as i128;
+            let value = address as i128 + addend as i128;
+            let relative = value - place as i128;
             let start = placement
                 .offset
                 .checked_add(usize_offset(offset)?)
@@ -701,8 +787,35 @@ fn apply_relocations(
                 .get_mut(start..end)
                 .ok_or_else(|| "relocation lies outside its output segment".to_string())?;
             match kind {
-                R_X86_64_PC32 | R_X86_64_PLT32 | R_X86_64_GOTPCREL => {
+                R_X86_64_64 => {
+                    let value = u64::try_from(value).map_err(|_| {
+                        format!(
+                            "absolute relocation for {} does not fit in 64 bits",
+                            symbol.name
+                        )
+                    })?;
+                    output.copy_from_slice(&value.to_le_bytes());
+                }
+                R_X86_64_32 => {
+                    let value = u32::try_from(value).map_err(|_| {
+                        format!(
+                            "absolute relocation for {} does not fit in unsigned 32 bits",
+                            symbol.name
+                        )
+                    })?;
+                    output.copy_from_slice(&value.to_le_bytes());
+                }
+                R_X86_64_32S => {
                     let value = i32::try_from(value).map_err(|_| {
+                        format!(
+                            "absolute relocation for {} does not fit in signed 32 bits",
+                            symbol.name
+                        )
+                    })?;
+                    output.copy_from_slice(&value.to_le_bytes());
+                }
+                R_X86_64_PC32 | R_X86_64_PLT32 | R_X86_64_GOTPCREL => {
+                    let value = i32::try_from(relative).map_err(|_| {
                         format!(
                             "PC-relative relocation for {} does not fit in 32 bits",
                             symbol.name
@@ -711,7 +824,7 @@ fn apply_relocations(
                     output.copy_from_slice(&value.to_le_bytes());
                 }
                 R_X86_64_PC64 => {
-                    let value = i64::try_from(value).map_err(|_| {
+                    let value = i64::try_from(relative).map_err(|_| {
                         format!(
                             "PC-relative relocation for {} does not fit in 64 bits",
                             symbol.name
@@ -741,6 +854,7 @@ fn symbol_address(
     placements: &[Option<Placement>],
 ) -> Result<u64> {
     match symbol.shndx {
+        SHN_UNDEF if symbol.binding == STB_WEAK => Ok(0),
         SHN_UNDEF => Err(format!("undefined symbol {}", symbol.name)),
         SHN_ABS => Ok(symbol.value),
         SHN_COMMON => Err(format!("common symbol {} is unsupported", symbol.name)),
@@ -765,6 +879,14 @@ fn symbol_address(
     }
 }
 
+fn image_limit(base: u64) -> u64 {
+    if base == IMAGE_BASE {
+        IMAGE_END
+    } else {
+        0x1800_0000
+    }
+}
+
 fn assemble(groups: &[Group], entry: u64) -> Result<Vec<u8>> {
     let active: Vec<usize> = groups
         .iter()
@@ -775,7 +897,18 @@ fn assemble(groups: &[Group], entry: u64) -> Result<Vec<u8>> {
     if active.is_empty() || active.len() > 8 {
         return Err("linked image has no loadable segments".into());
     }
-    let header_size = 64 + 56 * active.len();
+    let frame = &groups[3];
+    let eh = if frame.memory.is_empty() {
+        Vec::new()
+    } else {
+        rustc_eh::header(
+            &frame.memory,
+            frame.base,
+            frame.base + frame.file_size as u64,
+        )?
+    };
+    let count = active.len() + usize::from(!eh.is_empty());
+    let header_size = 64 + 56 * count;
     let mut output = vec![0; header_size];
     let mut offsets = vec![0; groups.len()];
     for &index in &active {
@@ -786,6 +919,14 @@ fn assemble(groups: &[Group], entry: u64) -> Result<Vec<u8>> {
         }
         output.resize(usize_offset(offset)?, 0);
         output.extend_from_slice(&group.memory[..group.file_size]);
+        if index == 3 {
+            let end = group.base + group.file_size as u64 + eh.len() as u64;
+            if end > image_limit(groups[0].base) || groups.get(4).is_some_and(|got| end > got.base)
+            {
+                return Err("unwind header exceeds segment bounds".into());
+            }
+            output.extend_from_slice(&eh);
+        }
         offsets[index] = offset;
     }
     if output.len() as u64 > MAX_FILE_SIZE {
@@ -803,7 +944,7 @@ fn assemble(groups: &[Group], entry: u64) -> Result<Vec<u8>> {
     put_u64(&mut output, 32, 64);
     put_u16(&mut output, 52, 64);
     put_u16(&mut output, 54, 56);
-    put_u16(&mut output, 56, active.len() as u16);
+    put_u16(&mut output, 56, count as u16);
     put_u16(&mut output, 58, 64);
 
     for (number, &index) in active.iter().enumerate() {
@@ -814,9 +955,22 @@ fn assemble(groups: &[Group], entry: u64) -> Result<Vec<u8>> {
         put_u64(&mut output, at + 8, offsets[index]);
         put_u64(&mut output, at + 16, group.base);
         put_u64(&mut output, at + 24, group.base);
-        put_u64(&mut output, at + 32, group.file_size as u64);
-        put_u64(&mut output, at + 40, group.memory.len() as u64);
+        let extra = if index == 3 { eh.len() } else { 0 };
+        put_u64(&mut output, at + 32, (group.file_size + extra) as u64);
+        put_u64(&mut output, at + 40, (group.memory.len() + extra) as u64);
         put_u64(&mut output, at + 48, PAGE_SIZE);
+    }
+    if !eh.is_empty() {
+        let at = 64 + 56 * active.len();
+        let delta = frame.file_size as u64;
+        put_u32(&mut output, at, 0x6474e550);
+        put_u32(&mut output, at + 4, PF_R);
+        put_u64(&mut output, at + 8, offsets[3] + delta);
+        put_u64(&mut output, at + 16, frame.base + delta);
+        put_u64(&mut output, at + 24, frame.base + delta);
+        put_u64(&mut output, at + 32, eh.len() as u64);
+        put_u64(&mut output, at + 40, eh.len() as u64);
+        put_u64(&mut output, at + 48, 4);
     }
     Ok(output)
 }
@@ -1221,6 +1375,68 @@ mod tests {
     }
 
     #[test]
+    fn emits_a_gnu_eh_frame_header_for_the_read_only_frame_segment() {
+        let mut groups: Vec<Group> = (0..4)
+            .map(|_| Group {
+                flags: PF_R,
+                base: 0,
+                memory: Vec::new(),
+                file_size: 0,
+            })
+            .collect();
+        groups[0].base = IMAGE_BASE;
+        groups[0].memory = vec![0xc3];
+        groups[0].file_size = 1;
+        groups[3].base = 0x401000;
+        groups[3].memory = b"\x10\0\0\0\0\0\0\0\x01zR\0\x01\x78\x10\x01\x1b\0\0\0".to_vec();
+        groups[3].file_size = groups[3].memory.len();
+
+        let file = assemble(&groups, IMAGE_BASE).unwrap();
+        assert_eq!(u16_at(&file, 56).unwrap(), 3);
+        let header = 64 + 2 * 56;
+        assert_eq!(u32_at(&file, header).unwrap(), 0x6474e550);
+        assert_eq!(u32_at(&file, header + 4).unwrap(), PF_R);
+        assert_eq!(u64_at(&file, header + 8).unwrap(), 8192 + 20);
+        assert_eq!(u64_at(&file, header + 16).unwrap(), 0x401000 + 20);
+        assert_eq!(u64_at(&file, header + 32).unwrap(), 12);
+        let offset = u64_at(&file, header + 8).unwrap() as usize;
+        assert_eq!(&file[offset..offset + 4], &[1, 0x1b, 3, 0x3b]);
+        assert_eq!(u32_at(&file, offset + 8).unwrap(), 0);
+    }
+
+    #[test]
+    fn got_base_accounts_for_the_unwind_header_once() {
+        let mut groups: Vec<Group> = (0..4)
+            .map(|_| Group {
+                flags: PF_R,
+                base: 0,
+                memory: Vec::new(),
+                file_size: 0,
+            })
+            .collect();
+        groups[2].base = 0x402000;
+        groups[2].memory = vec![0; PAGE_SIZE as usize];
+        groups[3].base = 0x403000;
+        let mut frame = b"\x10\0\0\0\0\0\0\0\x01zR\0\x01\x78\x10\x01\x1b\0\0\0".to_vec();
+        frame.extend(16i32.to_le_bytes());
+        frame.extend(24i32.to_le_bytes());
+        // This makes full-header evaluation fail before relocation, but size parsing succeeds.
+        frame.extend(i32::MIN.to_le_bytes());
+        frame.extend(8i32.to_le_bytes());
+        frame.resize(0x2000, 0);
+        groups[3].memory = frame;
+        groups[3].file_size = 40;
+
+        assert!(rustc_eh::header(
+            &groups[3].memory,
+            groups[3].base,
+            groups[3].base + groups[3].file_size as u64
+        )
+        .is_err());
+        assert_eq!(got_base(&groups).unwrap(), 0x406000);
+    }
+
+    #[test]
     fn rejects_undefined_symbols_and_unsupported_relocations() {
         let mut undefined = test_object();
         let object = parse_object(&undefined).unwrap();
@@ -1243,7 +1459,7 @@ mod tests {
             .iter()
             .find(|s| s.name == ".rela.text")
             .unwrap();
-        put_u32(&mut unsupported, rela.offset as usize + 8, 1);
+        put_u32(&mut unsupported, rela.offset as usize + 8, 3);
         assert!(link(&unsupported).unwrap_err().contains("unsupported"));
     }
 
@@ -1294,9 +1510,129 @@ mod tests {
         assert_eq!(value, PAGE_SIZE as i64 - 16);
     }
 
+    fn absolute(kind: u32, address: u64, addend: i64, offset: u64) -> Result<Vec<u8>> {
+        let mut input = test_object();
+        let object = parse_object(&input).unwrap();
+        let rela = object.sections[5].offset as usize;
+        let message = object.sections[7].offset as usize + 2 * 24;
+        input[message..message + 24].copy_from_slice(&symbol(8, address, SHN_ABS));
+        input[rela..rela + 24].copy_from_slice(&relocation(offset, 2, kind, addend));
+        let file = link(&input)?;
+        let start = segment(&file, 0).0 as usize + 16;
+        Ok(file[start..start + 8].to_vec())
+    }
+
+    #[test]
+    fn absolute64_checks_the_full_sum_and_field_width() {
+        let bytes = absolute(R_X86_64_64, u64::MAX, -1, 0).unwrap();
+        assert_eq!(bytes, (u64::MAX - 1).to_le_bytes());
+        assert!(absolute(R_X86_64_64, u64::MAX, 1, 0).is_err());
+        assert!(absolute(R_X86_64_64, 0, -1, 0).is_err());
+        assert!(absolute(R_X86_64_64, 0, 0, 1)
+            .unwrap_err()
+            .contains("outside section"));
+    }
+
+    #[test]
+    fn absolute32_checks_signed_and_unsigned_limits_after_addition() {
+        let bytes = absolute(R_X86_64_32, 1 << 32, -1, 4).unwrap();
+        assert_eq!(bytes, [0xe8, 0, 0, 0, 0xff, 0xff, 0xff, 0xff]);
+        assert!(absolute(R_X86_64_32, u32::MAX as u64, 1, 4).is_err());
+        assert!(absolute(R_X86_64_32, 0, -1, 4).is_err());
+
+        for limit in [i32::MIN, i32::MAX] {
+            let bytes = absolute(R_X86_64_32S, 1, limit as i64 - 1, 4).unwrap();
+            assert_eq!(&bytes[4..], &limit.to_le_bytes());
+        }
+        assert!(absolute(R_X86_64_32S, 0, i32::MIN as i64 - 1, 4).is_err());
+        assert!(absolute(R_X86_64_32S, 1, i32::MAX as i64, 4).is_err());
+    }
+
     #[test]
     fn checked_ranges_reject_overflow() {
         assert!(checked_slice(&[1, 2], u64::MAX, 2).is_err());
         assert!(align_up(u64::MAX, 4096).is_err());
+    }
+
+    fn weak(mut bytes: Vec<u8>, index: usize) -> Vec<u8> {
+        let offset = parse_object(&bytes).unwrap().sections[7].offset as usize;
+        bytes[offset + index * 24 + 4] = STB_WEAK << 4;
+        bytes
+    }
+
+    #[test]
+    fn prefers_strong_archive_exports_then_first_weak() {
+        let root = caller("_start", "hook");
+        let bad = weak(caller("hook", "absent"), 1);
+        let good = caller("hook", "_start");
+        for members in [
+            vec![bad.clone(), good.clone()],
+            vec![good.clone(), bad.clone()],
+            vec![weak(good, 1), bad],
+        ] {
+            let file = link_objects(&root, &[archive(&members)]).unwrap();
+            assert_eq!(segment(&file, 0).2, 16 + 2 * 8);
+        }
+    }
+
+    #[test]
+    fn unresolved_weak_binds_to_zero_without_extracting_a_member() {
+        let root = weak(caller("_start", "hook"), 2);
+        let file = link_objects(&root, &[archive(&[caller("hook", "absent")])]).unwrap();
+        let text = segment(&file, 0).0 as usize;
+        assert_eq!(
+            u32_at(&file, text + 17).unwrap() as i32,
+            -(IMAGE_BASE as i32 + 17)
+        );
+    }
+
+    #[test]
+    fn redirects_defined_weak_references_to_selected_strong_export() {
+        let mut root = caller("main", "hook");
+        let symbols = parse_object(&root).unwrap().sections[7].offset as usize;
+        put_u16(&mut root, symbols + 48 + 6, 1);
+        let lib = archive(&[caller("_start", "hook"), caller("hook", "main")]);
+        let file = link_objects(&weak(root, 2), &[lib]).unwrap();
+        let text = segment(&file, 0).0 as usize;
+        assert_eq!(u32_at(&file, text + 17).unwrap(), 15);
+    }
+
+    #[test]
+    fn weak_import_uses_later_startup_but_duplicate_strong_exports_fail() {
+        let root = weak(caller("main", "_start"), 2);
+        let mut startup = caller("_start", "main");
+        let file = link_objects(&root, &[archive(&[startup.clone()])]).unwrap();
+        let text = segment(&file, 0).0 as usize;
+        assert_eq!(u32_at(&file, text + 17).unwrap(), 7);
+
+        let symbols = parse_object(&startup).unwrap().sections[7].offset as usize;
+        put_u16(&mut startup, symbols + 48 + 6, 1);
+        assert_eq!(
+            link_objects(&root, &[archive(&[startup])]).unwrap_err(),
+            "multiple definitions of symbol main"
+        );
+    }
+
+    #[test]
+    fn archive_start_is_a_direct_entry_and_dependency_root() {
+        let root = caller("main", "main");
+        let startup = caller("_start", "init");
+        let lib = archive(&[caller("init", "main"), startup.clone()]);
+        let file = link_objects(&root, &[lib.clone()]).unwrap();
+        assert_eq!(u64_at(&file, 24).unwrap(), 0x1000_0000 + 24);
+        assert_eq!(segment(&file, 0).2, 16 + 3 * 8);
+        assert_eq!(
+            link_objects(&test_object(), &[lib]).unwrap(),
+            link(&test_object()).unwrap()
+        );
+        for invalid in [test_object(), weak(startup.clone(), 1)] {
+            assert!(link_objects(&root, &[archive(&[invalid])])
+                .unwrap_err()
+                .contains("no defined _start"));
+        }
+        assert_eq!(
+            link_objects(&root, &[archive(&[startup.clone(), startup])]).unwrap_err(),
+            "ambiguous archive symbol _start"
+        );
     }
 }

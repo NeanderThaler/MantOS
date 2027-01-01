@@ -276,7 +276,7 @@ diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-ori
 diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/fs/mantos.rs library/std/src/sys/fs/mantos.rs
 --- library-original/std/src/sys/fs/mantos.rs	1970-01-01 01:00:00.000000000 +0100
 +++ library/std/src/sys/fs/mantos.rs	2026-12-24 18:43:19.568039000 +0100
-@@ -0,0 +1,734 @@
+@@ -0,0 +1,742 @@
 +use crate::ffi::OsString;
 +use crate::fmt;
 +use crate::fs::TryLockError;
@@ -386,6 +386,14 @@ diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-ori
 +        return Err(error(result));
 +    }
 +    Ok(FileAttr { size: value.size, kind: value.kind, time: value.time })
++}
++
++pub fn canonicalize(path: &Path) -> io::Result<PathBuf> {
++    // MantOS filesystems have no symlinks. Resolve dot segments and verify that
++    // the resulting file or directory exists.
++    let path = absolute_path(path)?;
++    status(&path)?;
++    Ok(path)
 +}
 +
 +fn boolean(result: isize) -> io::Result<()> {
@@ -1009,7 +1017,7 @@ diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-ori
 +}
 +
 +pub use super::unsupported::{
-+    canonicalize, link, readlink, rename_noreplace, symlink,
++    link, readlink, rename_noreplace, symlink,
 +};
 diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/fs/mod.rs library/std/src/sys/fs/mod.rs
 --- library-original/std/src/sys/fs/mod.rs	2026-12-21 11:45:55.869932636 +0100
@@ -2358,10 +2366,11 @@ diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-ori
 diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/paths/mantos.rs library/std/src/sys/paths/mantos.rs
 --- library-original/std/src/sys/paths/mantos.rs	1970-01-01 00:00:00 +0000
 +++ library/std/src/sys/paths/mantos.rs	1970-01-01 00:00:00 +0000
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,65 @@
 +use crate::ffi::{OsStr, OsString};
 +use crate::os::unix::ffi::OsStrExt;
 +use crate::path::{Path, PathBuf};
++use crate::io;
 +use crate::{fmt, iter, slice};
 +
 +pub type SplitPathsRef<'a> = iter::Map<slice::Split<'a, u8, fn(&u8) -> bool>, fn(&[u8]) -> &Path>;
@@ -2409,6 +2418,20 @@ diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-ori
 +pub fn temp_dir() -> PathBuf {
 +    crate::env::var_os("TMPDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"))
 +}
++
++pub fn current_exe() -> io::Result<PathBuf> {
++    let mut buffer = vec![0u8; 512];
++    let length = crate::sys::mantos::call2(
++        150,
++        buffer.as_mut_ptr() as usize,
++        buffer.len(),
++    );
++    if length < 0 || length as usize >= buffer.len() {
++        return Err(io::Error::from(io::ErrorKind::NotFound));
++    }
++    buffer.truncate(length as usize);
++    Ok(PathBuf::from(unsafe { OsString::from_encoded_bytes_unchecked(buffer) }))
++}
 diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/paths/mod.rs library/std/src/sys/paths/mod.rs
 --- library-original/std/src/sys/paths/mod.rs	1970-01-01 00:00:00 +0000
 +++ library/std/src/sys/paths/mod.rs	1970-01-01 00:00:00 +0000
@@ -2420,11 +2443,12 @@ diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-ori
 +        mod unsupported;
 +        mod imp {
 +            pub use super::mantos::*;
-+            pub use super::unsupported::{chdir, current_exe, getcwd, home_dir};
++            pub use super::unsupported::{chdir, getcwd, home_dir};
 +        }
 +    }
      target_os = "hermit" => {
          mod hermit;
+         #[expect(dead_code)]
 diff -ruN '--exclude=mantos_heap.rs' '--exclude=mantos_dns_codec.rs' library-original/std/src/sys/paths/unsupported.rs library/std/src/sys/paths/unsupported.rs
 --- library-original/std/src/sys/paths/unsupported.rs	2026-12-21 11:45:55.812173511 +0100
 +++ library/std/src/sys/paths/unsupported.rs	2026-12-24 18:43:19.568272497 +0100

@@ -9,3 +9,4 @@ name = "mantos_core"
 path = "src/lib.rs"
 
 [dependencies]
+mantos-abi = { path = "../../abi" }

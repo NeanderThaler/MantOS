@@ -146,11 +146,9 @@ grep -Eq 'not a dynamic executable|statically linked' "$WORK/ldd.log" || {
 "$OUT/rustc-static" --version | tee "$WORK/version.log"
 grep -q 79424056b "$WORK/version.log" || fail "wrong compiler version"
 
-mkdir -p "$WORK/programs" "$WORK/kernel/shared/src"
+mkdir -p "$WORK/programs"
 cp -a "$MANTOS_REPO/programs/sdk" "$WORK/programs/sdk"
-for f in yaml.rs message_abi.rs sha256.rs; do
-    cp "$MANTOS_REPO/kernel/shared/src/$f" "$WORK/kernel/shared/src/$f"
-done
+cp -a "$MANTOS_REPO/abi" "$WORK/abi"
 python3 - "$WORK" <<'PY'
 from pathlib import Path
 import sys

@@ -262,8 +262,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "mantos-abi"
+version = "0.1.0"
+
+[[package]]
 name = "mantos-sdk"
 version = "0.1.0"
+dependencies = [
+ "mantos-abi",
+]
 
 [[package]]
 name = "mantos-tunnel"

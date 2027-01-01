@@ -294,7 +294,8 @@ See the [webserver](programs/webserver.md), [fileserver](programs/fileserver.md)
 | 46 | `SYS_UDP_SEND` | `fd: word`, `in: ptr`, `length: word` | Sends one datagram to configured peer; returns payload bytes sent. Maximum payload 1,472 bytes (1,452 for IPv6). |
 | 148 | `SYS_UDP_RECV6` | `fd: word`, `out: ptr`, `capacity: word` | Copies 16 source address bytes, two big-endian port bytes and the payload; returns total bytes including the 18-byte prefix. |
 | 149 | `SYS_SATA` | `operation: word`, `port: word`, `slot: word` | PC only. Operation 0 mounts read-only, 1 mounts read-write, 2 detaches (port and slot must be zero). Port 0–31 selects the first AHCI controller's port; slot 0 selects the only FAT32 partition, slots 1–4 select an MBR slot. Returns 0 on success, 1 for invalid arguments, 2 for a busy mount point, 3 for an unavailable drive, 4 for an unsupported or unreadable volume, 5 if nothing was mounted, or 6 if detached but flushing failed. Other targets return all ones. |
-| 150 | `SYS_KERNEL_USB` | `target: in path`, `source: in path or 0`, `integrity: in ptr` | PC BIOS USB only. The target names a numbered mount. Nonzero source stages a raw PC kernel from the RAM boot filesystem; zero publishes a verified staged set. Integrity is 36 bytes (`u32` little-endian length, then 32 raw SHA-256 bytes). Returns 0 on success, -1 for invalid arguments/unsupported boot, -2 for a target mismatch, -3 for an image mismatch, -4 for invalid recovery or manifest data, -5 for I/O failure, -6 for insufficient space within the BIOS RAM-copy prefix, -7 for uncertain publication, or -8 for an occupied candidate slot. |
+| 150 | `SYS_EXECUTABLE_PATH` | `out: ptr`, `capacity: word` | Copies this process's absolute, normalized launch path including NUL and returns its length excluding NUL. The path is retained when the process starts and does not change with later directory changes. Capacity must include the terminator and cannot exceed 512 bytes. Returns `-2` for an invalid buffer or capacity, or `-4` if no executable path is available. |
+| 151 | `SYS_KERNEL_USB` | `target: in path`, `source: in path or 0`, `integrity: in ptr` | PC BIOS USB only. The target names a numbered mount. Nonzero source stages a raw PC kernel from the RAM boot filesystem; zero publishes a verified staged set. Integrity is 36 bytes (`u32` little-endian length, then 32 raw SHA-256 bytes). Returns 0 on success, -1 for invalid arguments/unsupported boot, -2 for a target mismatch, -3 for an image mismatch, -4 for invalid recovery or manifest data, -5 for I/O failure, -6 for insufficient space within the BIOS RAM-copy prefix, -7 for uncertain publication, or -8 for an occupied candidate slot. |
 | 47 | `SYS_UDP_RECV` | `fd: word`, `out: ptr`, `capacity: word` | Returns datagram bytes copied, without sender address or port. |
 | 48 | `SYS_UDP_CLOSE` | `fd: word` | Releases UDP descriptor; returns `0` on success. |
 
@@ -355,7 +356,7 @@ The SDK wrappers are `memory_map(length)`, `memory_unmap(address, length)`, and 
 | 139 | `SYS_NET_ADAPTER` | `request: in ptr` to `NetAdapterRequest` | Versioned copy-based access of one authorized module adapter. Returns `0` or a frame count, or a negative error. The Pi and the tablet answer `-9`. |
 | 140 | `SYS_WIFI_DRIVER` | `request: in ptr` to `WifiDriverRequest` | The [module of the Wi-Fi stick](qca9377-firmware.md#the-driver-as-a-module-pc) takes the commands of calls 84–87 and answers them. `0`, a command with its number, or a negative error: `-2` for every other program. The Pi and the tablet answer `-9`. |
 
-`UsbRequest` (40 bytes, alignment 8, in [usb_abi.rs](../kernel/shared/src/usb_abi.rs)) holds `version:u32` (1), `operation:u32`, `handle:u32`, `endpoint:u32`, `setup:[u8; 8]`, `buffer:u64` and `length:u64`. Only the process which the module manager runs for the module of [`devices.yml`](settings.md), or its replacement candidate, may call it; every operation is checked. The kernel owns all rings and DMA buffers and only copies between them and the caller's memory.
+`UsbRequest` (40 bytes, alignment 8, in [usb_abi.rs](../abi/src/usb_abi.rs)) holds `version:u32` (1), `operation:u32`, `handle:u32`, `endpoint:u32`, `setup:[u8; 8]`, `buffer:u64` and `length:u64`. Only the process which the module manager runs for the module of [`devices.yml`](settings.md), or its replacement candidate, may call it; every operation is checked. The kernel owns all rings and DMA buffers and only copies between them and the caller's memory.
 
 | Operation | Value | Does | Result |
 | --- | ---: | --- | --- |
@@ -375,7 +376,7 @@ Errors: `-1` invalid (also a refused request), `-2` not the module's process, `-
 
 Call 139, `SYS_NET_ADAPTER`, takes `request: in ptr` to `NetAdapterRequest` and returns `0` or a frame count, or a negative error. The Pi and the tablet answer `-9`.
 
-`NetAdapterRequest` is 40 bytes with alignment 8, in [net_adapter_abi.rs](../kernel/shared/src/net_adapter_abi.rs). It contains `version:u32` (1), `operation:u32`, `mac:[u8; 6]`, `reserved0:[u8; 2]`, `link:u32`, `reserved1:u32`, `buffer:u64` and `length:u64`. Reserved fields and fields not used by an operation must be zero. A MAC address must be nonzero, unicast and not all ones.
+`NetAdapterRequest` is 40 bytes with alignment 8, in [net_adapter_abi.rs](../abi/src/net_adapter_abi.rs). It contains `version:u32` (1), `operation:u32`, `mac:[u8; 6]`, `reserved0:[u8; 2]`, `link:u32`, `reserved1:u32`, `buffer:u64` and `length:u64`. Reserved fields and fields not used by an operation must be zero. A MAC address must be nonzero, unicast and not all ones.
 
 Only the current process of the module named by [`devices.yml`](settings.md), or its replacement candidate, may attach. One process owns the adapter at a time. `attach` (1) supplies `mac`; `link` (2) supplies `link` 0 for down or 1 for up; `detach` (5) releases it. Process exit detaches the adapter automatically. The module is used only while the wired adapter has no link, or when there is no wired adapter. Changing adapters starts DHCP and IPv6 configuration again and drops old connections.
 
@@ -385,7 +386,7 @@ Errors: `-1` invalid request, version, reserved field, MAC, batch or buffer; `-2
 
 ## Named services and shared memory
 
-Calls 70–77 and 135 use the fixed-width descriptors in [`message_abi.rs`](../kernel/shared/src/message_abi.rs), shared by the kernel and SDK. `Call`, `Receive`, and `Reply` contain a 32-byte name, pointers, lengths, timeout, and shared-handle fields. `MessageInfo` contains the request number, length, caller PID, shared handle, write flag, and shared byte length. `SharedInfo` contains handle, address, and requested length as three `u64` fields. `Share` contains one `u64` handle and is passed by pointer for map/unmap/discard, so ARMv6 does not truncate it. The request number in `MessageInfo` is authoritative on both targets. See [Named services and shared memory](messages.md).
+Calls 70–77 and 135 use the fixed-width descriptors in [`message_abi.rs`](../abi/src/message_abi.rs), shared by the kernel and SDK. `Call`, `Receive`, and `Reply` contain a 32-byte name, pointers, lengths, timeout, and shared-handle fields. `MessageInfo` contains the request number, length, caller PID, shared handle, write flag, and shared byte length. `SharedInfo` contains handle, address, and requested length as three `u64` fields. `Share` contains one `u64` handle and is passed by pointer for map/unmap/discard, so ARMv6 does not truncate it. The request number in `MessageInfo` is authoritative on both targets. See [Named services and shared memory](messages.md).
 
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |
@@ -403,7 +404,7 @@ Errors are `-1` `InvalidArgument`, `-2` `NoService`, `-3` `NameTaken`, `-4` `End
 
 ## Structures
 
-All structures use `repr(C)` in the [SDK ABI](../programs/sdk/src/abi.rs), except the audio records, which are defined in [`audio_abi.rs`](../kernel/shared/src/audio_abi.rs). Offsets and sizes below are bytes. Process snapshots contain only fixed-width `u64` fields, not pointers, and retain the same layout on x86-64 and ARMv6.
+All structures use `repr(C)` in the [SDK ABI](../programs/sdk/src/abi.rs), except the audio records, which are defined in [`audio_abi.rs`](../abi/src/audio_abi.rs). Offsets and sizes below are bytes. Process snapshots contain only fixed-width `u64` fields, not pointers, and retain the same layout on x86-64 and ARMv6.
 
 | Structure | Layout on both x86-64 and ARMv6 |
 | --- | --- |

@@ -8,12 +8,17 @@ name = "fetch"
 path = "src/main.rs"
 
 [features]
-default = ["alloc"]
-alloc = ["mantos-sdk/alloc"]
+default = []
+std-https-test = ["mantos-sdk/std-https-test"]
 
 [dependencies]
-mantos-sdk = { path = "../sdk" }
+mantos-sdk = { path = "../sdk", features = ["std-https"] }
 
 [profile.release]
-panic = "abort"
-opt-level = 2
+panic = "unwind"
+opt-level = 1
+lto = false
+codegen-units = 1
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("mantos"))'] }

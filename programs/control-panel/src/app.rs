@@ -605,7 +605,17 @@ impl App {
                 {
                     self.set_focus(Focus::Results);
                 } else {
-                    let _ = self.editor.key(event);
+                    let open = self.editor.combo.is_open();
+                    let highlight = self.editor.combo.highlight();
+                    let selected = self.editor.combo.selected_index();
+                    let changed = self.editor.key(event);
+                    if changed
+                        || open != self.editor.combo.is_open()
+                        || highlight != self.editor.combo.highlight()
+                        || selected != self.editor.combo.selected_index()
+                    {
+                        self.dirty = true;
+                    }
                 }
             }
             Focus::Save => match event.key {
@@ -1104,6 +1114,47 @@ mod tests {
         app.select_result(0);
         assert!(app.editor.active());
         assert!(app.draw());
+    }
+
+    #[test]
+    fn editor_keyboard_popup_changes_request_a_frame() {
+        let mut app = app(640, 520);
+        app.set_focus(Focus::Editor);
+        app.dirty = false;
+        key(&mut app, Key::Enter);
+        assert!(app.editor.combo.is_open());
+        assert!(app.dirty);
+        assert!(app.draw());
+
+        app.dirty = false;
+        key(&mut app, Key::Down);
+        assert_eq!(app.editor.combo.highlight(), 1);
+        assert!(app.dirty);
+        assert!(app.draw());
+        assert_eq!(app.editor.combo.highlight(), 1);
+
+        app.dirty = false;
+        key(&mut app, Key::Char('x'));
+        assert!(!app.dirty);
+
+        app.dirty = false;
+        key(&mut app, Key::Enter);
+        assert!(!app.editor.combo.is_open());
+        assert!(app.dirty);
+    }
+
+    #[test]
+    fn editor_arrow_scancode_moves_highlight_and_requests_a_frame() {
+        let mut app = app(640, 520);
+        app.set_focus(Focus::Editor);
+        key(&mut app, Key::Enter);
+        app.dirty = false;
+        app.handle(Input::Key(0xe0));
+        app.handle(Input::Key(0x50));
+        assert_eq!(app.editor.combo.highlight(), 1);
+        assert!(app.dirty);
+        assert!(app.draw());
+        assert_eq!(app.editor.combo.highlight(), 1);
     }
 
     #[test]
