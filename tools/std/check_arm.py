@@ -10,7 +10,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
-sys.path.insert(0, str(ROOT / "kernel/arm"))
+sys.path.insert(0, str(ROOT / "tools/checks/arm"))
+sys.path.insert(0, str(ROOT / "tools/qemu"))
 from check_native_log import device_tree  # noqa: E402
 import check_system  # noqa: E402
 from check_system import StickUser, System, make_usb_fat32  # noqa: E402

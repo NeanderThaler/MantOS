@@ -108,9 +108,9 @@ arm_host_tests() (
         "$work/kernel/shared/" || exit 1
     cp -R "$ROOT/abi/src" "$ROOT/abi/Cargo.toml" "$ROOT/abi/Cargo.lock" \
         "$work/abi/" || exit 1
-    mkdir -p "$work/kernel/arm/rust/tools" || exit 1
+    mkdir -p "$work/kernel/arm/rust/tools/misc" || exit 1
     cp "$ROOT/tools/misc/mlgr_decode.py" "$ROOT/tools/misc/mlgr_slot_decode.py" \
-        "$work/kernel/arm/rust/tools/" || exit 1
+        "$work/kernel/arm/rust/tools/misc/" || exit 1
 
     # Host tests need the library and integration tests, not firmware bins.
     python3 - "$work/kernel/arm/rust/Cargo.toml" <<'PY' || exit 1

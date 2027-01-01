@@ -20,7 +20,7 @@ import zxingcpp
 
 HERE = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
-sys.path.insert(0, str(HERE.parents[2] / "tools"))
+sys.path.insert(0, str(HERE.parents[2] / "tools/misc"))
 import make_wallpapers as wall
 from mantis_light import LIGHT, LINES
 

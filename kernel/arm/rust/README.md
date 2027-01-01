@@ -162,7 +162,7 @@ make arm-ethernet-check
 make arm-ethernet-log-check
 ```
 
-The first target runs shared and Rust tests plus the Unicorn model in [check_ethernet.py](../check_ethernet.py). The model supplies a device tree, mailbox, DWC controller, LAN9514 hub, Ethernet chip and a temporary loopback receiver. It cannot prove PHY timing, power, DMA coherency or delivery on the wire.
+The first target runs shared and Rust tests plus the Unicorn model in [check_ethernet.py](../../../tools/checks/arm/check_ethernet.py). The model supplies a device tree, mailbox, DWC controller, LAN9514 hub, Ethernet chip and a temporary loopback receiver. It cannot prove PHY timing, power, DMA coherency or delivery on the wire.
 
 Build a configured image with distinct on-link addresses, the receiver MAC and a fresh nonzero run ID:
 
