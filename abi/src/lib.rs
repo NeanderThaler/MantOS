@@ -2,6 +2,7 @@
 
 pub mod audio_abi;
 pub mod config;
+pub mod device_config;
 pub mod message_abi;
 pub mod net;
 pub mod net_adapter_abi;
