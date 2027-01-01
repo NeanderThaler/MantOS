@@ -113,13 +113,30 @@ pub(super) struct SlotMemory {
     pub(super) output: u64,
     /// The buffer of the control endpoint.
     pub(super) buffer: u64,
+    /// Dedicated DMA pages for synchronous hub class requests and notifications.
+    pub(super) hub_buffer: u64,
+    pub(super) hub_event_buffer: u64,
     pub(super) ring: u64,
+    /// Endpoint rings installed during configuration. They stay allocated
+    /// until the slot has been disabled, including on a setup failure.
+    pub(super) endpoint_rings: [u64; USB_ENDPOINTS],
+    pub(super) endpoint_ring_count: usize,
 }
 
 impl SlotMemory {
     pub(super) fn free(&mut self) {
         let memory = core::mem::take(self);
-        for page in [memory.input, memory.output, memory.buffer, memory.ring] {
+        for page in [
+            memory.input,
+            memory.output,
+            memory.buffer,
+            memory.hub_buffer,
+            memory.hub_event_buffer,
+            memory.ring,
+        ] {
+            free(page);
+        }
+        for page in memory.endpoint_rings.into_iter().take(memory.endpoint_ring_count) {
             free(page);
         }
     }
