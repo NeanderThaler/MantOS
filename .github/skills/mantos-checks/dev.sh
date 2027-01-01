@@ -10,7 +10,7 @@ shift
 [ -f "$tree/Makefile" ] || { echo "no MantOS worktree: $tree"; exit 1; }
 C=$W/dev/$(basename "$tree")
 mkdir -p "$C"
-rsync -a --delete --exclude .git --exclude target/ --exclude /build/ --exclude kernel/arm/build/ \
+rsync -a --delete --exclude .git --exclude target/ --exclude /build/ --exclude /builds/ --exclude kernel/arm/build/ \
   --exclude entry.o --exclude '*.bin' --exclude '*.elf' --exclude '*.img' "$tree/" "$C/" || exit 1
 cd "$C" || exit 1
 exec "$@"

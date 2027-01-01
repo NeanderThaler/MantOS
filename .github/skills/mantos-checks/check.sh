@@ -18,7 +18,7 @@ mkdir -p "$C"
 # Two checks of the same worktree would disturb each other.
 exec 9> "$C.lock"
 flock -n 9 || { echo "a check of this worktree is still running"; exit 1; }
-rsync -a --delete --exclude .git --exclude target/ --exclude /build/ --exclude kernel/arm/build/ \
+rsync -a --delete --exclude .git --exclude target/ --exclude /build/ --exclude /builds/ --exclude kernel/arm/build/ \
   --exclude entry.o --exclude '*.bin' --exclude '*.elf' --exclude '*.img' "$tree/" "$C/" || exit 1
 echo "copied $(basename "$tree")"
 cd "$C" || exit 1

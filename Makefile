@@ -614,9 +614,12 @@ PC_DISK_MANIFEST = tools/pc_disk_manifest.json
 PC_DISK_PROGRAM_TARGETS := $(shell python3 -c 'import json; print(" ".join(x["target"] for x in json.load(open("$(PC_DISK_MANIFEST)"))["programs"]))')
 PC_DISK_INPUTS := $(shell python3 -c 'import glob,json; m=json.load(open("$(PC_DISK_MANIFEST)")); print(" ".join(p for x in m["files"] for p in glob.glob(x["source"])))')
 
+# The disk image which copystuff creates or updates.
+PC_DISK ?= mantoshdd.img
+
 .PHONY: copystuff
 copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image $(PC_DISK_PROGRAM_TARGETS) $(PC_DISK_INPUTS)
-	@if [ -f mantoshdd.img ]; then python3 tools/misc/make_disk.py --update --output mantoshdd.img --kernel $(KERNEL64_BIN) --version $$(git rev-parse --short HEAD 2>/dev/null || echo 1); else python3 tools/misc/make_disk.py --output mantoshdd.img --kernel $(KERNEL64_BIN) --version $$(git rev-parse --short HEAD 2>/dev/null || echo 1); fi
+	python3 tools/misc/make_disk.py $(if $(wildcard $(PC_DISK)),--update) --output $(PC_DISK) --kernel $(KERNEL64_BIN) --version $$(git rev-parse --short HEAD 2>/dev/null || echo 1)
 
 # Keep one ELF as the source of both the debug symbols and the raw boot image.
 kernel.bin: kernel.elf
