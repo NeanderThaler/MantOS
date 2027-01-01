@@ -43,7 +43,8 @@ def fixture(directory, name, entries):
     return disk
 
 
-def exercise(directory, devices, timeout, commands, *, usb_boot=None, ide_boot=None, read_only=()):
+def exercise(directory, devices, timeout, commands, *, usb_boot=None, ide_boot=None, read_only=(),
+             reload_command=None, before_reload=()):
     serial = directory / "usb.serial"
     serial.unlink(missing_ok=True)
     qemu = [
@@ -63,7 +64,7 @@ def exercise(directory, devices, timeout, commands, *, usb_boot=None, ide_boot=N
         wait_for_serial(serial, process, lambda data: b"K> " in data, "boot", timeout)
         type_command(process, "msh\n")
         wait_for_serial(serial, process, lambda data: b"msh> " in data, "msh", timeout)
-        for text, *expected in commands:
+        def check(text, *expected):
             start = serial.stat().st_size
             type_command(process, text + "\n")
             data = wait_for_serial(serial, process, lambda data: b"msh> " in data[start:],
@@ -73,6 +74,21 @@ def exercise(directory, devices, timeout, commands, *, usb_boot=None, ide_boot=N
             for line in expected:
                 if line not in output:
                     raise RuntimeError(f"{text}: expected {line!r}; got {data!r}")
+        if reload_command is not None:
+            for command in before_reload:
+                check(*command)
+            start = serial.stat().st_size
+            type_command(process, reload_command + "\n")
+            wait_for_serial(serial, process, lambda data: (
+                b"boot: reloading the kernel" in data[start:]
+                and b"boot: kernel set=(started by reload)" in data[start:]
+                and b"K> " in data[start:]
+            ), "kernel reload and new kernel shell", timeout)
+            start = serial.stat().st_size
+            type_command(process, "msh\n")
+            wait_for_serial(serial, process, lambda data: b"msh> " in data[start:], "reloaded msh", timeout)
+        for command in commands:
+            check(*command)
     except Exception:
         if serial.exists():
             print(serial.read_text(errors="replace")[-8000:], flush=True)
