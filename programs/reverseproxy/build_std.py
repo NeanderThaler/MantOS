@@ -32,7 +32,10 @@ def main():
     if args.target == "armv6-unknown-mantos":
         required += (cache / "unwind/armv6-unknown-mantos/libunwind.a",)
     if not all(path.is_file() for path in required):
-        subprocess.run(["bash", str(root / "tools/std/build.sh")], check=True)
+        environment = os.environ.copy()
+        if args.target == "x86_64-unknown-mantos":
+            environment["MANTOS_STD_SKIP_ARM"] = "1"
+        subprocess.run(["bash", str(root / "tools/std/build.sh")], check=True, env=environment)
     if not all(path.is_file() for path in required):
         raise SystemExit("MantOS std cache is incomplete: " + str(cache))
 
