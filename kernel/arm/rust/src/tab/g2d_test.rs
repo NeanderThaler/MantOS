@@ -1,6 +1,6 @@
 //! Tries the 2D accelerator on the tablet: fills, a copy of a test picture
 //! scaled to the whole screen and a small copy, all checked pixel by pixel and
-//! timed against the processor. Built with `build.py --system --g2d`.
+//! timed against the processor. Built with `tablet_build.py --system --g2d`.
 
 use core::fmt::Write;
 use core::ptr::{read_volatile, write_volatile};

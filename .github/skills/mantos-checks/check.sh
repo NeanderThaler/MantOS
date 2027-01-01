@@ -17,7 +17,7 @@ mkdir -p "$C"
 # Two checks of the same worktree would disturb each other.
 exec 9> "$C.lock"
 flock -n 9 || { echo "a check of this worktree is still running"; exit 1; }
-rsync -a --delete --exclude .git --exclude target/ --exclude build/ \
+rsync -a --delete --exclude .git --exclude target/ --exclude /build/ --exclude kernel/arm/build/ \
   --exclude entry.o --exclude '*.bin' --exclude '*.elf' --exclude '*.img' "$tree/" "$C/" || exit 1
 echo "copied $(basename "$tree")"
 cd "$C" || exit 1
@@ -28,9 +28,9 @@ tests() {
   local directory=$1
   case "$directory" in
     kernel/shared|kernel/x64)
-      chmod +x "$C/tools/rustc_kernel_warnings.sh"
+      chmod +x "$C/tools/rustc/rustc_kernel_warnings.sh"
       run "tests $directory" env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS -u RUSTC_WRAPPER \
-        RUSTC_WORKSPACE_WRAPPER="$C/tools/rustc_kernel_warnings.sh" \
+        RUSTC_WORKSPACE_WRAPPER="$C/tools/rustc/rustc_kernel_warnings.sh" \
         bash -c "cd $directory && cargo test --target $host --no-fail-fast"
       ;;
     *)
@@ -49,9 +49,9 @@ host_checks() {
   case "$mode" in pc-boot|pc-regression|pc-http) return ;; esac
   run "documentation and system calls" bash tools/run_tests.sh docs
   for image in --system --selftest; do
-    run "Pi kernel $image" env CARGO_TARGET_DIR="$C/target/arm" python3 kernel/arm/rust/build.py $image
+    run "Pi kernel $image" env CARGO_TARGET_DIR="$C/target/arm" python3 tools/build/arm_build.py $image
   done
-  run "tablet kernel" python3 kernel/arm/tab/build.py --system
+  run "tablet kernel" python3 tools/build/tablet_build.py --system
 }
 
 program_checks() {
@@ -77,35 +77,35 @@ prepare_disk() {
   if [ -n "${MANTOS_DISK:-}" ] || [ -f "$base" ]; then
     # Reading it from the Windows disk takes long, so a copy stays in WSL.
     flock "$W/base-disk.lock" cp -u "$base" "$W/base-disk.img" && cp "$W/base-disk.img" "$disk" || { echo "FAIL  no disk image; set MANTOS_DISK"; fail=1; finish; }
-    run "update PC disk" python3 tools/make_disk.py --update --output "$disk" --kernel kernel/x64/kernel64.bin --version ci
+    run "update PC disk" python3 tools/misc/make_disk.py --update --output "$disk" --kernel kernel/x64/kernel64.bin --version ci
   else
     rm -f "$disk"
-    run "make PC disk" python3 tools/make_disk.py --output "$disk" --kernel kernel/x64/kernel64.bin --version ci
+    run "make PC disk" python3 tools/misc/make_disk.py --output "$disk" --kernel kernel/x64/kernel64.bin --version ci
   fi
 }
 
 pc_host_check() {
-  run "start of the PC, host" python3 tools/pc_boot_test.py
+  run "start of the PC, host" python3 tools/qemu/pc_boot_test.py
 }
 
 pc_qemu_boot_check() {
-  emulated traceback "$artifacts/pc-boot" "start of the PC in QEMU" python3 tools/pc_boot_qemu_test.py \
+  emulated traceback "$artifacts/pc-boot" "start of the PC in QEMU" python3 tools/qemu/pc_boot_qemu_test.py \
     --disk "$disk" --kernel kernel/x64/kernel64.bin --artifacts "$artifacts/pc-boot"
-  emulated traceback "$artifacts/pc-sata" "explicit SATA mounts in QEMU" python3 tools/pc_sata_qemu_test.py \
+  emulated traceback "$artifacts/pc-sata" "explicit SATA mounts in QEMU" python3 tools/qemu/pc_sata_qemu_test.py \
     --disk "$disk"
 }
 
 pc_regression_check() {
-  emulated regression "$artifacts/pc-regression" "PC in QEMU" python3 tools/qemu_regression.py \
+  emulated regression "$artifacts/pc-regression" "PC in QEMU" python3 tools/qemu/qemu_regression.py \
     --disk "$disk" --kernel kernel/x64/kernel64.bin --artifacts "$artifacts/pc-regression"
 }
 
 pc_http_check() {
-  emulated traceback "$artifacts/pc-http" "HTTP in QEMU" python3 tools/fetch_qemu_test.py \
+  emulated traceback "$artifacts/pc-http" "HTTP in QEMU" python3 tools/qemu/fetch_qemu_test.py \
     --disk "$disk" --kernel kernel/x64/kernel64.bin \
     --program programs/fetch/target/x86_64-unknown-none/release/fetch \
     --mcopy mcopy --artifacts "$artifacts/pc-http"
-  emulated traceback "$artifacts/pc-http-reverseproxy" "TLS reverse proxy in QEMU" python3 tools/reverseproxy_qemu.py \
+  emulated traceback "$artifacts/pc-http-reverseproxy" "TLS reverse proxy in QEMU" python3 tools/qemu/reverseproxy_qemu.py \
     --disk "$disk" --kernel kernel/x64/kernel64.bin --mcopy mcopy
 }
 
@@ -188,9 +188,9 @@ auto_checks() {
   fi
   if want pi-build; then
     for image in --system --selftest; do
-      run "Pi kernel $image" env CARGO_TARGET_DIR="$C/target/arm" python3 kernel/arm/rust/build.py $image
+      run "Pi kernel $image" env CARGO_TARGET_DIR="$C/target/arm" python3 tools/build/arm_build.py $image
     done
-    run "tablet kernel" python3 kernel/arm/tab/build.py --system
+    run "tablet kernel" python3 tools/build/tablet_build.py --system
   fi
   # Documentation and the Pi's images alone are no heavy run.
   case " $groups " in *" unit "*|*" pc-"*|*" pi-display "*|*" pi-system "*|*" pi-storage "*|*" pi-network "*) take_place ;; esac

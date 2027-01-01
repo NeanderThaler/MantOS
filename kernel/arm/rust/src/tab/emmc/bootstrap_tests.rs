@@ -197,7 +197,7 @@ fn internal_bootstrap_selects_or_falls_back_without_writes() {
     let output = image.0.with_extension("slot-record");
     std::fs::write(&input, a).unwrap();
     let status = Command::new("python3")
-        .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tools/make_tablet_slot_record.py"))
+        .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tools/misc/make_tablet_slot_record.py"))
         .args(["a", "1"])
         .args([&input, &output])
         .status()

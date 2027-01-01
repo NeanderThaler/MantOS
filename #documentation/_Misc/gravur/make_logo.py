@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draw the MantOS wordmark from the curves of tools/make_desktop_assets.py.
+"""Draw the MantOS wordmark from the curves of tools/misc/make_desktop_assets.py.
 
 Usage: python make_logo.py [output.png]
 
