@@ -27,13 +27,13 @@ PI_AREAS = [
     (("ethernet", "network", "smsc"), PI_NETWORK),
     (("display", "hdmi", "spi", "st7789", "screen", "selftest"), PI_DISPLAY),
 ]
-# The programs in the image of the Pi (kernel/arm/rust/build.py), which its
-# emulated system check starts.
+# The programs in the normal image of the Pi (tools/build/arm_build.py), which
+# its emulated system check starts. The optional Wi-Fi HTTP trial adds fetch.
 PI_PROGRAMS = {
-    "console", "demo", "fetch", "fileserver", "hello", "load", "messages", "msh", "nslookup", "parent",
+    "console", "demo", "fileserver", "hello", "load", "messages", "msh", "nslookup", "parent",
     "passwd", "ping", "status", "telnetd", "testmodule", "top", "tunnel", "webserver", "worker",
 }
-# What the image of the tablet has besides (kernel/arm/tab/build.py).
+# What the image of the tablet has besides (tools/build/tablet_build.py).
 TABLET_PROGRAMS = {"calculator", "control-panel", "desktop", "explorer", "notepad", "taskmanager", "wifi"}
 # Programs which only the desktop uses; no emulated check starts them.
 DESKTOP_PROGRAMS = {"calculator", "control-panel", "desktop", "explorer", "notepad", "settings", "taskmanager"}
@@ -48,7 +48,7 @@ def _pi_areas(path):
 def _for_path(path):
     if path.startswith("#documentation/") or path.endswith((".md", ".html")):
         return set()
-    if path.startswith("kernel/shared/"):
+    if path.startswith(("kernel/shared/", "abi/")):
         groups = {UNIT, PC_BUILD, PI_BUILD, PC_REGRESSION, PI_SYSTEM}
         if "/net/" in path:
             groups.add(PI_NETWORK)
@@ -67,11 +67,14 @@ def _for_path(path):
     if path.startswith("boot/"):
         return {UNIT, PC_BUILD, PC_BOOT}
     # The tablet has no emulator: its host tests and its build are all there is.
-    if path.startswith(("kernel/arm/tab/", "kernel/arm/rust/src/tab/")):
+    if path.startswith((
+        "kernel/arm/tab/", "kernel/arm/rust/src/tab/",
+        "tools/checks/tablet/", "tools/trials/tablet/",
+    )):
         return {UNIT, PI_BUILD}
     if path.startswith("kernel/arm/rust/src/"):
         return {UNIT, PI_BUILD, PI_SYSTEM} | _pi_areas(path)
-    if path.startswith("kernel/arm/check_"):
+    if path.startswith("tools/checks/arm/check_"):
         return _pi_areas(path) or {PI_SYSTEM, PI_NETWORK}
     if path.startswith("kernel/arm/"):
         return {UNIT, PI_BUILD, PI_DISPLAY, PI_SYSTEM, PI_STORAGE, PI_NETWORK}
@@ -83,21 +86,25 @@ def _for_path(path):
             return {UNIT, PC_BUILD, PI_BUILD}
         groups = {UNIT, PC_BUILD}
         if program not in DESKTOP_PROGRAMS:
-            groups.add(PC_HTTP if program == "fetch" else PC_REGRESSION)
+            groups.add(PC_HTTP if program in ("fetch", "reverseproxy") else PC_REGRESSION)
         if program in PI_PROGRAMS:
             groups |= {PI_BUILD, PI_SYSTEM}
+        # The optional ARM HTTP trial builds fetch separately from normal images.
+        if program == "fetch":
+            groups.add(PI_BUILD)
         if program in TABLET_PROGRAMS:
             groups.add(PI_BUILD)
         return groups
-    if path.startswith(("tools/pc_boot", "tools/pc_sata")):
+    if path.startswith(("tools/qemu/pc_boot", "tools/qemu/pc_sata")):
         return {UNIT, PC_BUILD, PC_BOOT}
-    if path == "tools/qemu_regression_test.py":
+    if path in ("tools/qemu/qemu_regression_test.py", "tools/qemu/control_panel_qemu_test.py",
+                "tools/qemu/control_panel_qemu_test_test.py"):
         return {DOCS}
-    if path in ("tools/qemu_regression.py", "tools/ping_qemu_test.py"):
+    if path in ("tools/qemu/qemu_regression.py", "tools/qemu/ping_qemu_test.py"):
         return {PC_BUILD, PC_REGRESSION}
-    if path == "tools/fetch_qemu_test.py":
+    if path in ("tools/qemu/fetch_qemu_test.py", "tools/qemu/reverseproxy_qemu.py"):
         return {PC_BUILD, PC_HTTP}
-    if path.startswith("tools/pi_"):
+    if path.startswith("tools/pi/"):
         return {PI_BUILD}
     return set(ALL)
 

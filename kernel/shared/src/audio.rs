@@ -38,6 +38,7 @@ struct Stream {
     active: bool,
     handle: u64,
     owner: u32,
+    service_owned: bool,
     format: AudioFormat,
     frame_size: usize,
     state: u64,
@@ -61,6 +62,7 @@ impl Stream {
         active: false,
         handle: 0,
         owner: 0,
+        service_owned: false,
         format: AudioFormat::EMPTY,
         frame_size: 0,
         state: AUDIO_STATE_CLOSED,
@@ -123,7 +125,11 @@ impl Audio {
 
     fn snapshots(&self, output: &mut [AudioStreamState]) -> usize {
         let mut count = 0;
-        for stream in self.streams.iter().filter(|stream| stream.active) {
+        for stream in self
+            .streams
+            .iter()
+            .filter(|stream| stream.active && !stream.service_owned)
+        {
             if count == output.len() {
                 break;
             }
@@ -159,7 +165,22 @@ impl Audio {
             .position(|stream| stream.active && stream.handle == handle)
     }
 
-    fn allocate<T: Target>(&mut self, owner: u32, format: AudioFormat) -> Result<u64, AudioError> {
+    fn next_handle(&mut self) -> Result<u64, AudioError> {
+        if self.streams.iter().any(|stream| stream.handle == self.next_handle) {
+            return Err(AudioError::NoMemory);
+        }
+        let handle = self.next_handle;
+        self.next_handle = self.next_handle.checked_add(1).unwrap_or(1);
+        Ok(handle)
+    }
+
+    fn install<T: Target>(
+        &mut self,
+        owner: u32,
+        handle: u64,
+        format: AudioFormat,
+        service_owned: bool,
+    ) -> Result<(), AudioError> {
         let frame_size = format
             .frame_size()
             .map_err(|_| AudioError::UnsupportedFormat)? as usize;
@@ -171,12 +192,11 @@ impl Audio {
             return Err(AudioError::NoMemory);
         };
         let buffer = T::allocate_block(BUFFER_ORDER).ok_or(AudioError::NoMemory)?;
-        let handle = self.next_handle;
-        self.next_handle = self.next_handle.checked_add(1).unwrap_or(1);
         self.streams[index] = Stream {
             active: true,
             handle,
             owner,
+            service_owned,
             format,
             frame_size,
             state: AUDIO_STATE_READY,
@@ -194,6 +214,12 @@ impl Audio {
             writing: false,
             close_pending: false,
         };
+        Ok(())
+    }
+
+    fn allocate<T: Target>(&mut self, owner: u32, format: AudioFormat) -> Result<u64, AudioError> {
+        let handle = self.next_handle()?;
+        self.install::<T>(owner, handle, format, false)?;
         Ok(handle)
     }
 
@@ -217,6 +243,14 @@ impl Audio {
             .position(|stream| stream.active && stream.owner == owner)
         {
             self.free::<T>(index);
+        }
+    }
+
+    fn release_service_streams<T: Target>(&mut self) {
+        for index in 0..MAX_STREAMS {
+            if self.streams[index].active && self.streams[index].service_owned {
+                self.free::<T>(index);
+            }
         }
     }
 
@@ -305,6 +339,9 @@ impl Audio {
     ) -> Result<(usize, usize, usize), AudioError> {
         let index = self.find(handle, owner).ok_or(AudioError::InvalidHandle)?;
         let stream = &mut self.streams[index];
+        if stream.service_owned {
+            return Err(AudioError::InvalidState);
+        }
         if stream.writing {
             return Err(AudioError::Busy);
         }
@@ -338,10 +375,78 @@ impl Audio {
         result
     }
 
+    fn begin_service(
+        &mut self,
+        handle: u64,
+        owner: u32,
+    ) -> Result<(usize, AudioFormat, usize, usize), AudioError> {
+        let index = self.find(handle, owner).ok_or(AudioError::InvalidHandle)?;
+        let stream = &mut self.streams[index];
+        if !stream.service_owned {
+            return Err(AudioError::InvalidHandle);
+        }
+        if stream.writing {
+            return Err(AudioError::Busy);
+        }
+        stream.writing = true;
+        Ok((
+            index,
+            stream.format,
+            stream.frame_size,
+            stream.capacity,
+        ))
+    }
+
+    fn apply_service_state(
+        &mut self,
+        index: usize,
+        state: AudioStreamState,
+    ) -> Result<(), AudioError> {
+        let stream = &mut self.streams[index];
+        if !stream.active
+            || !stream.service_owned
+            || stream.handle != state.handle
+            || stream.format.sample_rate != state.sample_rate
+            || stream.format.channels != state.channels
+            || stream.format.bits_per_sample != state.bits_per_sample
+            || stream.format.channel_order != state.channel_order
+        {
+            return Err(AudioError::DeviceUnavailable);
+        }
+        let buffered = (state.buffered_frames as usize)
+            .checked_mul(stream.frame_size)
+            .ok_or(AudioError::DeviceUnavailable)?;
+        if buffered > stream.capacity_bytes() {
+            return Err(AudioError::DeviceUnavailable);
+        }
+        stream.state = state.state;
+        stream.len = buffered;
+        stream.position = state.position_frames;
+        stream.underruns = state.underruns;
+        // The kernel accounts rejected service writes, including frames which
+        // were never sent because the service ring was full.
+        stream.volume = state.volume;
+        stream.error = state.error;
+        stream.head = 0;
+        stream.tail = 0;
+        Ok(())
+    }
+
+    fn account_service_overruns(&mut self, index: usize, frames: u64) {
+        if let Some(stream) = self.streams.get_mut(index) {
+            if stream.active && stream.service_owned {
+                stream.overruns = stream.overruns.saturating_add(frames);
+            }
+        }
+    }
+
     /// Copies one device period into `output`, filling missing frames with silence.
     fn consume(&mut self, handle: u64, output: &mut [u8]) -> Result<u64, AudioError> {
         let index = self.find_handle(handle).ok_or(AudioError::InvalidHandle)?;
         let stream = &mut self.streams[index];
+        if stream.service_owned {
+            return Err(AudioError::InvalidState);
+        }
         if stream.writing {
             return Err(AudioError::Busy);
         }
@@ -483,8 +588,43 @@ fn reset_backend<T: Target>() {
     });
 }
 
+pub fn invalidate_service_streams<T: Target>() {
+    locked::<T, _>(|audio| audio.release_service_streams::<T>());
+}
+
 pub fn release_process<T: Target>(owner: u32) {
-    locked::<T, _>(|audio| audio.release_process::<T>(owner));
+    let service_stopped = crate::messages::service_owner::<T>(
+        crate::audio_broker::AUDIO_SERVICE_NAME,
+    ) == Some(owner);
+    let mut handles = [0u64; MAX_STREAMS];
+    let count = locked::<T, _>(|audio| {
+        let mut count = 0;
+        for stream in audio
+            .streams
+            .iter()
+            .filter(|stream| stream.active && stream.service_owned && stream.owner == owner)
+        {
+            handles[count] = stream.handle;
+            count += 1;
+        }
+        audio.release_process::<T>(owner);
+        if service_stopped {
+            audio.release_service_streams::<T>();
+        }
+        count
+    });
+    let mut queued = true;
+    for index in 0..count {
+        let mut close = crate::audio_broker::BrokerRequest::new(AUDIO_CLOSE);
+        close.handle = handles[index];
+        if crate::audio_broker::BrokerClient::call_async::<T>(&close, owner).is_err() {
+            queued = false;
+            break;
+        }
+    }
+    if !queued {
+        invalidate_service_streams::<T>();
+    }
 }
 
 /// Consumes one period for a kernel audio backend. Missing frames are silence.
@@ -656,6 +796,309 @@ fn lifecycle_call<T: Target>(request: &AudioRequest, owner: u32) -> Result<u64, 
     })
 }
 
+fn broker_request(request: &AudioRequest, format: AudioFormat) -> crate::audio_broker::BrokerRequest {
+    let mut broker = crate::audio_broker::BrokerRequest::new(request.operation);
+    broker.handle = request.handle;
+    broker.format = format;
+    broker.frames = request.frames;
+    broker.volume = request.volume;
+    broker
+}
+
+fn close_service_stream<T: Target>(handle: u64) {
+    let mut close = crate::audio_broker::BrokerRequest::new(AUDIO_CLOSE);
+    close.handle = handle;
+    let _ = crate::audio_broker::BrokerClient::call::<T>(&close, &[], None);
+}
+
+fn check_state_output<T: Target>(address: u64) -> Result<(), AudioError> {
+    if T::writable(address, core::mem::size_of::<AudioStreamState>()) {
+        Ok(())
+    } else {
+        Err(AudioError::InvalidBuffer)
+    }
+}
+
+fn copy_state<T: Target>(address: u64, state: &AudioStreamState) -> Result<(), AudioError> {
+    if T::copy_to_user(address, record_bytes(state)) {
+        Ok(())
+    } else {
+        Err(AudioError::InvalidBuffer)
+    }
+}
+
+fn service_open_call<T: Target>(
+    request: &AudioRequest,
+    format: AudioFormat,
+    owner: u32,
+) -> Result<u64, AudioError> {
+    check_state_output::<T>(request.state)?;
+    let handle = locked::<T, _>(|audio| audio.next_handle())?;
+    let mut broker = broker_request(request, format);
+    broker.handle = handle;
+    let response = match crate::audio_broker::BrokerClient::call::<T>(
+        &broker,
+        &[],
+        Some(format),
+    ) {
+        Ok(response) => response,
+        Err(error) => {
+            close_service_stream::<T>(handle);
+            return Err(error);
+        }
+    };
+    if response.state.state != AUDIO_STATE_READY
+        || response.state.buffered_frames != 0
+        || response.state.position_frames != 0
+    {
+        close_service_stream::<T>(handle);
+        return Err(AudioError::DeviceUnavailable);
+    }
+    let installed = locked::<T, _>(|audio| {
+        audio.install::<T>(owner, handle, format, true)?;
+        let index = audio.find(handle, owner).unwrap();
+        audio.apply_service_state(index, response.state)
+    });
+    if let Err(error) = installed {
+        locked::<T, _>(|audio| {
+            if let Some(index) = audio.find(handle, owner) {
+                audio.free::<T>(index);
+            }
+        });
+        close_service_stream::<T>(handle);
+        return Err(error);
+    }
+    let state = locked::<T, _>(|audio| {
+        let index = audio.find(handle, owner).unwrap();
+        audio.streams[index].snapshot()
+    });
+    if let Err(error) = copy_state::<T>(request.state, &state) {
+        locked::<T, _>(|audio| {
+            if let Some(index) = audio.find(handle, owner) {
+                audio.free::<T>(index);
+            }
+        });
+        close_service_stream::<T>(handle);
+        return Err(error);
+    }
+    Ok(0)
+}
+
+fn service_configure_call<T: Target>(
+    request: &AudioRequest,
+    format: AudioFormat,
+    owner: u32,
+) -> Result<u64, AudioError> {
+    check_state_output::<T>(request.state)?;
+    let (index, _, _, _) = locked::<T, _>(|audio| audio.begin_service(request.handle, owner))?;
+    let result = (|| {
+        let next = locked::<T, _>(|audio| {
+            let stream = &audio.streams[index];
+            if stream.len != 0 {
+                return Err(AudioError::Busy);
+            }
+            transition_buffered(stream.state, AUDIO_CONFIGURE, 0)
+        })?;
+        let broker = broker_request(request, format);
+        let response = crate::audio_broker::BrokerClient::call::<T>(
+            &broker,
+            &[],
+            Some(format),
+        )?;
+        if response.state.state != next {
+            return Err(AudioError::DeviceUnavailable);
+        }
+        locked::<T, _>(|audio| {
+            let stream = &mut audio.streams[index];
+            stream.format = format;
+            stream.frame_size = format.frame_size()? as usize;
+            stream.capacity = BUFFER_BYTES / stream.frame_size;
+            audio.apply_service_state(index, response.state)
+        })?;
+        let state = locked::<T, _>(|audio| audio.streams[index].snapshot());
+        copy_state::<T>(request.state, &state)
+    })();
+    locked::<T, _>(|audio| audio.finish_write::<T>(index, result.map(|_| 0)))
+}
+
+fn service_status_call<T: Target>(request: &AudioRequest, owner: u32) -> Result<u64, AudioError> {
+    check_state_output::<T>(request.state)?;
+    let (index, format, _, _) = locked::<T, _>(|audio| audio.begin_service(request.handle, owner))?;
+    let result = (|| {
+        let broker = broker_request(request, AudioFormat::EMPTY);
+        let response = crate::audio_broker::BrokerClient::call::<T>(
+            &broker,
+            &[],
+            Some(format),
+        )?;
+        locked::<T, _>(|audio| audio.apply_service_state(index, response.state))?;
+        let state = locked::<T, _>(|audio| audio.streams[index].snapshot());
+        copy_state::<T>(request.state, &state)
+    })();
+    locked::<T, _>(|audio| audio.finish_write::<T>(index, result.map(|_| 0)))
+}
+
+fn service_write_call<T: Target>(request: &AudioRequest, owner: u32) -> Result<u64, AudioError> {
+    let mut index = usize::MAX;
+    let mut accepted_total = 0u64;
+    let result = (|| {
+        let begun = locked::<T, _>(|audio| audio.begin_service(request.handle, owner))?;
+        index = begun.0;
+        let (_, format, frame_size, _) = begun;
+        let requested = usize::try_from(request.frames).map_err(|_| AudioError::InvalidBuffer)?;
+        let total_bytes = requested
+            .checked_mul(frame_size)
+            .ok_or(AudioError::InvalidBuffer)?;
+        if requested == 0 {
+            let broker = broker_request(request, AudioFormat::EMPTY);
+            let response = crate::audio_broker::BrokerClient::call::<T>(&broker, &[], None)?;
+            return Ok(response.result as u64);
+        }
+        let input = T::user_buffer(request.buffer, total_bytes, false)
+            .ok_or(AudioError::InvalidBuffer)?;
+        let mut chunks = crate::audio_broker::PcmChunks::new(format, request.frames, 0)?;
+        loop {
+            let free = locked::<T, _>(|audio| {
+                let stream = &audio.streams[index];
+                stream.capacity - stream.len / stream.frame_size
+            });
+            let Some(chunk) = chunks.next_with_limit(free as u64)? else {
+                if accepted_total == 0 {
+                    return Err(AudioError::Busy);
+                }
+                break;
+            };
+            let input_offset = usize::try_from(chunk.offset)
+                .map_err(|_| AudioError::InvalidBuffer)?
+                .checked_mul(frame_size)
+                .ok_or(AudioError::InvalidBuffer)?;
+            let length = usize::try_from(chunk.length).map_err(|_| AudioError::InvalidBuffer)?;
+            let Some(scratch) = T::allocate_block(0) else {
+                return Err(AudioError::NoMemory);
+            };
+            let call_result = (|| {
+                unsafe {
+                    core::ptr::copy_nonoverlapping(input.as_ptr().add(input_offset), scratch, length);
+                }
+                let pcm = unsafe { core::slice::from_raw_parts(scratch, length) };
+                let mut broker = broker_request(request, AudioFormat::EMPTY);
+                broker.frames = chunk.frames;
+                broker.offset = 0;
+                broker.length = chunk.length;
+                broker.validate_buffer(format, pcm)?;
+                let response = crate::audio_broker::BrokerClient::call::<T>(&broker, pcm, None)?;
+                let accepted = usize::try_from(response.result)
+                    .map_err(|_| AudioError::DeviceUnavailable)?;
+                if accepted > chunk.frames as usize {
+                    return Err(AudioError::DeviceUnavailable);
+                }
+                locked::<T, _>(|audio| {
+                    let stream = &mut audio.streams[index];
+                    let buffered = (stream.len / stream.frame_size)
+                        .checked_add(accepted)
+                        .ok_or(AudioError::DeviceUnavailable)?;
+                    stream.len = buffered
+                        .checked_mul(frame_size)
+                        .ok_or(AudioError::DeviceUnavailable)?;
+                    if stream.len > stream.capacity_bytes() {
+                        return Err(AudioError::DeviceUnavailable);
+                    }
+                    Ok(())
+                })?;
+                Ok(accepted as u64)
+            })();
+            T::free_block(scratch, 0);
+            let accepted = match call_result {
+                Ok(accepted) => accepted,
+                Err(AudioError::Busy) if accepted_total != 0 => break,
+                Err(error) => return Err(error),
+            };
+            accepted_total = accepted_total
+                .checked_add(accepted)
+                .ok_or(AudioError::DeviceUnavailable)?;
+            if accepted < chunk.frames {
+                if accepted_total == 0 {
+                    return Err(AudioError::Busy);
+                }
+                break;
+            }
+        }
+        Ok(accepted_total)
+    })();
+    if index != usize::MAX
+        && (result.is_ok() || matches!(&result, Err(AudioError::Busy)))
+    {
+        let rejected = request.frames.saturating_sub(accepted_total);
+        locked::<T, _>(|audio| audio.account_service_overruns(index, rejected));
+    }
+    locked::<T, _>(|audio| {
+        if index == usize::MAX {
+            result
+        } else {
+            audio.finish_write::<T>(index, result)
+        }
+    })
+}
+
+fn service_lifecycle_call<T: Target>(
+    request: &AudioRequest,
+    owner: u32,
+) -> Result<u64, AudioError> {
+    let (index, format, _, _) = locked::<T, _>(|audio| audio.begin_service(request.handle, owner))?;
+    let result = (|| {
+        let next = locked::<T, _>(|audio| {
+            let stream = &audio.streams[index];
+            let buffered = (stream.len / stream.frame_size) as u64;
+            transition_buffered(stream.state, request.operation, buffered)
+        })?;
+        let broker = broker_request(request, AudioFormat::EMPTY);
+        let response = crate::audio_broker::BrokerClient::call::<T>(
+            &broker,
+            &[],
+            Some(format),
+        )?;
+        if request.operation == AUDIO_CLOSE {
+            return Ok(());
+        }
+        if response.state == AudioStreamState::EMPTY {
+            locked::<T, _>(|audio| {
+                let stream = &mut audio.streams[index];
+                if request.operation == AUDIO_SET_VOLUME {
+                    stream.volume = request.volume;
+                } else {
+                    stream.state = next;
+                    if request.operation == AUDIO_STOP {
+                        stream.head = 0;
+                        stream.tail = 0;
+                        stream.len = 0;
+                    }
+                }
+                Ok(())
+            })
+        } else {
+            if response.state.state != next
+                || request.operation == AUDIO_SET_VOLUME
+                    && response.state.volume != request.volume
+            {
+                return Err(AudioError::DeviceUnavailable);
+            }
+            locked::<T, _>(|audio| audio.apply_service_state(index, response.state))
+        }
+    })();
+    if request.operation == AUDIO_CLOSE && result.is_ok() {
+        locked::<T, _>(|audio| audio.free::<T>(index));
+    }
+    locked::<T, _>(|audio| audio.finish_write::<T>(index, result.map(|_| 0)))
+}
+
+fn service_owned_stream<T: Target>(handle: u64, owner: u32) -> Option<bool> {
+    locked::<T, _>(|audio| {
+        audio
+            .find(handle, owner)
+            .map(|index| audio.streams[index].service_owned)
+    })
+}
+
 fn unavailable<T: Target>(request: &AudioRequest) -> u64 {
     if matches!(request.operation, AUDIO_OPEN | AUDIO_CONFIGURE | AUDIO_STATUS) {
         let state = AudioStreamState {
@@ -691,6 +1134,36 @@ pub fn call<T: Target>(address: u64) -> u64 {
     } else {
         None
     };
+    let service_available = crate::messages::service_available::<T>(
+        crate::audio_broker::AUDIO_SERVICE_NAME,
+    );
+    let service_capable = T::service_audio_available();
+    let use_service = if request.operation == AUDIO_OPEN {
+        service_available && service_capable
+    } else {
+        match service_owned_stream::<T>(request.handle, owner) {
+            Some(service_owned) => service_owned,
+            None => service_available && service_capable,
+        }
+    };
+    if use_service {
+        if !service_available || !T::service_audio_available() {
+            return unavailable::<T>(&request);
+        }
+        crate::runtime::set_busy::<T>();
+        let result = match request.operation {
+            AUDIO_OPEN => service_open_call::<T>(&request, format.unwrap(), owner),
+            AUDIO_CONFIGURE => service_configure_call::<T>(&request, format.unwrap(), owner),
+            AUDIO_WRITE => service_write_call::<T>(&request, owner),
+            AUDIO_STATUS => service_status_call::<T>(&request, owner),
+            _ => service_lifecycle_call::<T>(&request, owner),
+        };
+        crate::runtime::finish_busy::<T>();
+        return match result {
+            Ok(value) => value,
+            Err(error) => self::error(error),
+        };
+    }
     if !T::audio_backend_available() {
         return unavailable::<T>(&request);
     }
@@ -725,6 +1198,73 @@ mod tests {
     use std::boxed::Box;
     use std::vec;
     use std::vec::Vec;
+    use std::cell::RefCell;
+
+    struct BrokerMockState {
+        requests: Vec<(u32, Vec<u8>)>,
+        responses: Vec<Vec<u8>>,
+        answer: Vec<u8>,
+        timeout: bool,
+    }
+
+    std::thread_local! {
+        static BROKER_MOCK: RefCell<BrokerMockState> = RefCell::new(BrokerMockState {
+            requests: Vec::new(),
+            responses: Vec::new(),
+            answer: Vec::new(),
+            timeout: false,
+        });
+    }
+
+    fn broker_wait(number: u64) {
+        let (caller, request) = crate::messages::request_snapshot_for_test::<Machine>(number);
+        BROKER_MOCK.with(|mock| {
+            let mut mock = mock.borrow_mut();
+            mock.requests.push((caller, request));
+            if mock.timeout {
+                crate::runtime::tests::set_ticks(u64::MAX);
+                return;
+            }
+            let answer = if mock.responses.is_empty() {
+                mock.answer.clone()
+            } else {
+                mock.responses.remove(0)
+            };
+            crate::messages::answer_request_for_test::<Machine>(number, &answer);
+        });
+    }
+
+    struct BrokerMock;
+
+    impl BrokerMock {
+        fn new(responses: Vec<Vec<u8>>) {
+            BROKER_MOCK.with(|mock| {
+                *mock.borrow_mut() = BrokerMockState {
+                    requests: Vec::new(),
+                    responses,
+                    answer: Vec::new(),
+                    timeout: false,
+                };
+            });
+            crate::messages::set_test_wait_hook(Some(broker_wait));
+        }
+
+        fn uninstall() {
+            crate::messages::set_test_wait_hook(None);
+        }
+
+        fn requests() -> Vec<(u32, Vec<u8>)> {
+            BROKER_MOCK.with(|mock| mock.borrow().requests.clone())
+        }
+
+        fn answer(answer: Vec<u8>) {
+            BROKER_MOCK.with(|mock| mock.borrow_mut().answer = answer);
+        }
+
+        fn timeout() {
+            BROKER_MOCK.with(|mock| mock.borrow_mut().timeout = true);
+        }
+    }
 
     fn bytes_of<T>(value: &T) -> &[u8] {
         unsafe {
@@ -754,6 +1294,7 @@ mod tests {
         set_available(usize::MAX);
         set_startable(true);
         crate::runtime::tests::set_audio_backend_available(true);
+        crate::runtime::tests::set_service_audio_available(true);
     }
 
     fn running_process(memory: &[u8]) -> (u32, usize) {
@@ -765,6 +1306,45 @@ mod tests {
         set_running(Some(index), memory);
         set_current_id(pid);
         (pid, index)
+    }
+
+    fn broker_state(handle: u64, format: AudioFormat, state: u64) -> AudioStreamState {
+        AudioStreamState {
+            handle,
+            state,
+            sample_rate: format.sample_rate,
+            channels: format.channels,
+            bits_per_sample: format.bits_per_sample,
+            channel_order: format.channel_order,
+            ..AudioStreamState::EMPTY
+        }
+    }
+
+    fn broker_response_bytes(response: crate::audio_broker::BrokerResponse) -> Vec<u8> {
+        crate::audio_broker::response_bytes(&response).to_vec()
+    }
+
+    fn register_broker(memory: &mut [u8], pid: u32, index: usize) {
+        let mut name = [0u8; 32];
+        name[..13].copy_from_slice(b"audio-service");
+        memory[..32].copy_from_slice(&name);
+        set_running(Some(index), memory);
+        set_current_id(pid);
+        assert_eq!(crate::messages::module_register_name::<Machine>(name, 0), 0);
+        assert_eq!(crate::messages::module_ready::<Machine>(name, pid, 0), 0);
+    }
+
+    fn install_service_stream(pid: u32, handle: u64, format: AudioFormat) {
+        locked::<Machine, _>(|audio| {
+            audio.install::<Machine>(pid, handle, format, true).unwrap();
+            let index = audio.find(handle, pid).unwrap();
+            audio.streams[index].state = AUDIO_STATE_READY;
+        });
+    }
+
+    fn decode_broker_request(bytes: &[u8]) -> crate::audio_broker::BrokerRequest {
+        assert!(bytes.len() >= crate::audio_broker::BROKER_HEADER_BYTES);
+        unsafe { core::ptr::read_unaligned(bytes.as_ptr().cast()) }
     }
 
     #[derive(Default)]
@@ -1393,6 +1973,496 @@ mod tests {
         set_running(None, &[]);
         assert_eq!(crate::runtime::kill::<Machine>(pid), Ok(()));
         assert_eq!(block_count(), before - 1);
+        reset_audio();
+    }
+
+    #[test]
+    fn kernel_message_response_uses_kernel_slices() {
+        reset_audio();
+        let mut memory = vec![0u8; 256];
+        let (pid, index) = running_process(&memory);
+        register_broker(&mut memory, pid, index);
+        BrokerMock::new(Vec::new());
+        BrokerMock::answer(b"kernel-response".to_vec());
+        let mut output = [0u8; 15];
+        assert_eq!(
+            crate::messages::call_kernel::<Machine>(
+                "audio-service",
+                b"request",
+                &mut output,
+                10,
+            ),
+            Ok(15)
+        );
+        assert_eq!(&output, b"kernel-response");
+        let requests = BrokerMock::requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].0, pid);
+        assert_eq!(requests[0].1, b"request");
+        BrokerMock::uninstall();
+        reset_audio();
+    }
+
+    #[test]
+    fn registered_service_does_not_capture_kernel_streams() {
+        reset_audio();
+        let format = AudioFormat::stereo_s16(48_000);
+        let mut memory = vec![0u8; 1024];
+        let (pid, index) = running_process(&memory);
+        let mut request = AudioRequest::new(AUDIO_OPEN);
+        request.format = 256;
+        request.state = 384;
+        memory[128..200].copy_from_slice(bytes_of(&request));
+        memory[256..288].copy_from_slice(bytes_of(&format));
+        set_running(Some(index), &memory);
+        set_current_id(pid);
+        assert_eq!(dispatch::<Machine>(SYS_AUDIO, 128, 0, 0), 0);
+        let state = &user_memory()[384..488];
+        let handle = u64::from_le_bytes(state[..8].try_into().unwrap());
+
+        register_broker(&mut memory, pid, index);
+        memory[512..516].copy_from_slice(&[1, 2, 3, 4]);
+        let mut request = AudioRequest::new(AUDIO_WRITE);
+        request.handle = handle;
+        request.buffer = 512;
+        request.frames = 1;
+        memory[128..200].copy_from_slice(bytes_of(&request));
+        set_running(Some(index), &memory);
+        set_current_id(pid);
+        BrokerMock::new(Vec::new());
+        assert_eq!(dispatch::<Machine>(SYS_AUDIO, 128, 0, 0), 1);
+        assert!(BrokerMock::requests().is_empty());
+        BrokerMock::uninstall();
+        reset_audio();
+    }
+
+    #[test]
+    fn service_configure_updates_format_and_capacity_together() {
+        reset_audio();
+        let old_format = AudioFormat::stereo_s16(48_000);
+        let new_format = AudioFormat::mono_s16(44_100);
+        let mut memory = vec![0u8; 2048];
+        let (pid, index) = running_process(&memory);
+        register_broker(&mut memory, pid, index);
+        install_service_stream(pid, 41, old_format);
+        memory[512..544].copy_from_slice(bytes_of(&new_format));
+        let mut request = AudioRequest::new(AUDIO_CONFIGURE);
+        request.handle = 41;
+        request.format = 512;
+        request.state = 600;
+        memory[128..200].copy_from_slice(bytes_of(&request));
+        set_running(Some(index), &memory);
+        set_current_id(pid);
+        BrokerMock::new(vec![broker_response_bytes(
+            crate::audio_broker::BrokerResponse::with_state(
+                0,
+                broker_state(41, new_format, AUDIO_STATE_READY),
+            ),
+        )]);
+        assert_eq!(dispatch::<Machine>(SYS_AUDIO, 128, 0, 0), 0);
+        let requests = BrokerMock::requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(decode_broker_request(&requests[0].1).format, new_format);
+        let audio = unsafe { &*audio() };
+        let index = audio.find(41, pid).unwrap();
+        let stream = &audio.streams[index];
+        assert_eq!(stream.format, new_format);
+        assert_eq!(stream.frame_size, 2);
+        assert_eq!(stream.capacity, BUFFER_BYTES / 2);
+        let state = &user_memory()[600..704];
+        assert_eq!(u64::from_le_bytes(state[16..24].try_into().unwrap()), 44_100);
+        BrokerMock::uninstall();
+        reset_audio();
+    }
+
+    #[test]
+    fn service_audio_requires_a_checked_consumption_path() {
+        reset_audio();
+        crate::runtime::tests::set_audio_backend_available(false);
+        crate::runtime::tests::set_service_audio_available(false);
+        let format = AudioFormat::stereo_s16(48_000);
+        let mut memory = vec![0u8; 1024];
+        let (pid, index) = running_process(&memory);
+        register_broker(&mut memory, pid, index);
+        let mut request = AudioRequest::new(AUDIO_OPEN);
+        request.format = 256;
+        request.state = 384;
+        memory[128..200].copy_from_slice(bytes_of(&request));
+        memory[256..288].copy_from_slice(bytes_of(&format));
+        set_running(Some(index), &memory);
+        set_current_id(pid);
+        assert_eq!(
+            dispatch::<Machine>(SYS_AUDIO, 128, 0, 0) as i64,
+            AudioError::DeviceUnavailable.code()
+        );
+        assert!(unsafe { &*audio() }.streams.iter().all(|stream| !stream.active));
+        reset_audio();
+    }
+
+    #[test]
+    fn service_open_uses_kernel_handle_and_full_state() {
+        reset_audio();
+        let format = AudioFormat::stereo_s16(48_000);
+        let mut memory = vec![0u8; 1024];
+        let (pid, index) = running_process(&memory);
+        register_broker(&mut memory, pid, index);
+        let mut request = AudioRequest::new(AUDIO_OPEN);
+        request.format = 256;
+        request.state = 384;
+        memory[128..200].copy_from_slice(bytes_of(&request));
+        memory[256..288].copy_from_slice(bytes_of(&format));
+        set_running(Some(index), &memory);
+        set_current_id(pid);
+        BrokerMock::new(vec![broker_response_bytes(
+            crate::audio_broker::BrokerResponse::with_state(
+                0,
+                broker_state(1, format, AUDIO_STATE_READY),
+            ),
+        )]);
+        assert_eq!(dispatch::<Machine>(SYS_AUDIO, 128, 0, 0), 0);
+        let requests = BrokerMock::requests();
+        assert_eq!(requests.len(), 1);
+        let request = decode_broker_request(&requests[0].1);
+        assert_eq!(request.operation, AUDIO_OPEN);
+        assert_eq!(request.handle, 1);
+        let audio = unsafe { &*audio() };
+        let stream = audio.streams.iter().find(|stream| stream.handle == 1).unwrap();
+        assert!(stream.service_owned);
+        assert_eq!(stream.owner, pid);
+        let state = &user_memory()[384..488];
+        assert_eq!(u64::from_le_bytes(state[..8].try_into().unwrap()), 1);
+        BrokerMock::uninstall();
+        reset_audio();
+    }
+
+    #[test]
+    fn service_open_rejects_a_nonempty_initial_queue() {
+        reset_audio();
+        let format = AudioFormat::stereo_s16(48_000);
+        let mut memory = vec![0u8; 1024];
+        let (pid, index) = running_process(&memory);
+        register_broker(&mut memory, pid, index);
+        let mut request = AudioRequest::new(AUDIO_OPEN);
+        request.format = 256;
+        request.state = 384;
+        memory[128..200].copy_from_slice(bytes_of(&request));
+        memory[256..288].copy_from_slice(bytes_of(&format));
+        set_running(Some(index), &memory);
+        set_current_id(pid);
+        let mut initial = broker_state(1, format, AUDIO_STATE_READY);
+        initial.buffered_frames = 1;
+        BrokerMock::new(vec![broker_response_bytes(
+            crate::audio_broker::BrokerResponse::with_state(0, initial),
+        )]);
+        assert_eq!(
+            dispatch::<Machine>(SYS_AUDIO, 128, 0, 0) as i64,
+            AudioError::DeviceUnavailable.code()
+        );
+        assert!(unsafe { &*audio() }.find(1, pid).is_none());
+        let requests = BrokerMock::requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(decode_broker_request(&requests[1].1).operation, AUDIO_CLOSE);
+        BrokerMock::uninstall();
+        reset_audio();
+    }
+
+    #[test]
+    fn kernel_transport_reports_missing_service_without_touching_output() {
+        reset_audio();
+        let memory = vec![0u8; 256];
+        let (_pid, _index) = running_process(&memory);
+        let mut output = [0x5au8; 4];
+        assert_eq!(
+            crate::messages::call_kernel::<Machine>(
+                "audio-service",
+                b"request",
+                &mut output,
+                10,
+            ),
+            Err(crate::message_abi::Error::NoService)
+        );
+        assert_eq!(output, [0x5a; 4]);
+        reset_audio();
+    }
+
+    #[test]
+    fn service_write_chunks_accept_empty_states_and_check_offsets() {
+        reset_audio();
+        let format = AudioFormat::stereo_s16(48_000);
+        let mut memory = vec![0u8; 8192];
+        let (pid, index) = running_process(&memory);
+        register_broker(&mut memory, pid, index);
+        install_service_stream(pid, 41, format);
+        let pcm_address = 1024u64;
+        for (at, byte) in memory[pcm_address as usize..pcm_address as usize + 4004]
+            .iter_mut()
+            .enumerate()
+        {
+            *byte = (at % 251) as u8;
+        }
+        let mut request = AudioRequest::new(AUDIO_WRITE);
+        request.handle = 41;
+        request.buffer = pcm_address;
+        request.frames = 1001;
+        memory[128..200].copy_from_slice(bytes_of(&request));
+        set_running(Some(index), &memory);
+        set_current_id(pid);
+        BrokerMock::new(vec![
+            broker_response_bytes(crate::audio_broker::BrokerResponse::new(1000)),
+            broker_response_bytes(crate::audio_broker::BrokerResponse::new(1)),
+        ]);
+        assert_eq!(dispatch::<Machine>(SYS_AUDIO, 128, 0, 0), 1001);
+        let requests = BrokerMock::requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].0, pid);
+        assert_eq!(requests[0].1.len(), 4096);
+        let first = decode_broker_request(&requests[0].1);
+        assert_eq!((first.frames, first.offset, first.length), (1000, 0, 4000));
+        assert_eq!(&requests[0].1[96..100], &memory[1024..1028]);
+        let second = decode_broker_request(&requests[1].1);
+        assert_eq!((second.frames, second.offset, second.length), (1, 0, 4));
+        assert_eq!(&requests[1].1[96..100], &memory[5024..5028]);
+        let audio = unsafe { &*audio() };
+        let stream = audio.streams.iter().find(|stream| stream.handle == 41).unwrap();
+        assert_eq!(stream.len, 4004);
+        assert!(!stream.writing);
+        BrokerMock::uninstall();
+        reset_audio();
+    }
+
+    #[test]
+    fn service_write_accounts_partial_and_full_ring_rejections() {
+        reset_audio();
+        let format = AudioFormat::stereo_s16(48_000);
+        let mut memory = vec![0u8; 8192];
+        let (pid, index) = running_process(&memory);
+        register_broker(&mut memory, pid, index);
+        install_service_stream(pid, 41, format);
+        memory[1024..5028].fill(0x5a);
+        let mut request = AudioRequest::new(AUDIO_WRITE);
+        request.handle = 41;
+        request.buffer = 1024;
+        request.frames = 1001;
+        memory[128..200].copy_from_slice(bytes_of(&request));
+        set_running(Some(index), &memory);
+        set_current_id(pid);
+        BrokerMock::new(vec![
+            broker_response_bytes(crate::audio_broker::BrokerResponse::new(256)),
+            broker_response_bytes(crate::audio_broker::BrokerResponse::error(AudioError::Busy)),
+        ]);
+        assert_eq!(dispatch::<Machine>(SYS_AUDIO, 128, 0, 0), 256);
+        let stream_index = {
+            let table = unsafe { &*audio() };
+            table.find(41, pid).unwrap()
+        };
+        assert_eq!(
+            unsafe { &*audio() }.streams[stream_index].overruns,
+            745
+        );
+
+        request.frames = 1;
+        memory[128..200].copy_from_slice(bytes_of(&request));
+        set_running(Some(index), &memory);
+        set_current_id(pid);
+        assert_eq!(
+            dispatch::<Machine>(SYS_AUDIO, 128, 0, 0) as i64,
+            AudioError::Busy.code()
+        );
+        assert_eq!(unsafe { &*audio() }.streams[stream_index].overruns, 746);
+        assert_eq!(BrokerMock::requests().len(), 2);
+
+        locked::<Machine, _>(|audio| {
+            let stream = &mut audio.streams[stream_index];
+            stream.len = stream.capacity_bytes();
+        });
+        set_running(Some(index), &memory);
+        set_current_id(pid);
+        assert_eq!(
+            dispatch::<Machine>(SYS_AUDIO, 128, 0, 0) as i64,
+            AudioError::Busy.code()
+        );
+        assert_eq!(unsafe { &*audio() }.streams[stream_index].overruns, 747);
+        assert_eq!(BrokerMock::requests().len(), 2);
+
+        locked::<Machine, _>(|audio| audio.streams[stream_index].len = 0);
+        BrokerMock::uninstall();
+        BrokerMock::new(vec![broker_response_bytes(
+            crate::audio_broker::BrokerResponse::new(0),
+        )]);
+        set_running(Some(index), &memory);
+        set_current_id(pid);
+        assert_eq!(
+            dispatch::<Machine>(SYS_AUDIO, 128, 0, 0) as i64,
+            AudioError::Busy.code()
+        );
+        assert_eq!(unsafe { &*audio() }.streams[stream_index].overruns, 748);
+        assert_eq!(BrokerMock::requests().len(), 1);
+        BrokerMock::uninstall();
+        reset_audio();
+    }
+
+    #[test]
+    fn service_write_rejects_untrusted_counts_and_timeouts() {
+        for timeout in [false, true] {
+            reset_audio();
+            let format = AudioFormat::stereo_s16(48_000);
+            let mut memory = vec![0u8; 2048];
+            let (pid, index) = running_process(&memory);
+            register_broker(&mut memory, pid, index);
+            install_service_stream(pid, 41, format);
+            memory[512..516].copy_from_slice(&[1, 2, 3, 4]);
+            let mut request = AudioRequest::new(AUDIO_WRITE);
+            request.handle = 41;
+            request.buffer = 512;
+            request.frames = 1;
+            memory[128..200].copy_from_slice(bytes_of(&request));
+            set_running(Some(index), &memory);
+            set_current_id(pid);
+            if timeout {
+                BrokerMock::new(Vec::new());
+                BrokerMock::timeout();
+            } else {
+                BrokerMock::new(vec![broker_response_bytes(
+                    crate::audio_broker::BrokerResponse::new(2),
+                )]);
+            }
+            assert_eq!(
+                dispatch::<Machine>(SYS_AUDIO, 128, 0, 0) as i64,
+                AudioError::DeviceUnavailable.code()
+            );
+            let audio = unsafe { &*audio() };
+            let stream = audio.streams.iter().find(|stream| stream.handle == 41).unwrap();
+            assert!(!stream.writing);
+            BrokerMock::uninstall();
+        }
+        reset_audio();
+    }
+
+    #[test]
+    fn service_close_accepts_an_empty_state() {
+        reset_audio();
+        let format = AudioFormat::stereo_s16(48_000);
+        let mut memory = vec![0u8; 512];
+        let (pid, index) = running_process(&memory);
+        register_broker(&mut memory, pid, index);
+        install_service_stream(pid, 41, format);
+        let mut request = AudioRequest::new(AUDIO_CLOSE);
+        request.handle = 41;
+        memory[128..200].copy_from_slice(bytes_of(&request));
+        set_running(Some(index), &memory);
+        set_current_id(pid);
+        BrokerMock::new(vec![broker_response_bytes(
+            crate::audio_broker::BrokerResponse::new(0),
+        )]);
+        assert_eq!(dispatch::<Machine>(SYS_AUDIO, 128, 0, 0), 0);
+        assert!(unsafe { &*audio() }.find(41, pid).is_none());
+        assert_eq!(BrokerMock::requests().len(), 1);
+        BrokerMock::uninstall();
+        reset_audio();
+    }
+
+    #[test]
+    fn client_exit_queues_a_checked_service_close() {
+        reset_audio();
+        let format = AudioFormat::stereo_s16(48_000);
+        let mut memory = vec![0u8; 2048];
+        let (service_pid, index) = running_process(&memory);
+        register_broker(&mut memory, service_pid, index);
+        install_service_stream(8, 41, format);
+        release_process::<Machine>(8);
+
+        let mut name = [0u8; 32];
+        name[..13].copy_from_slice(b"audio-service");
+        let receive = crate::message_abi::Receive {
+            name,
+            output: 256,
+            capacity: 512,
+            timeout: 0,
+            info: 512,
+        };
+        let receive_bytes = bytes_of(&receive);
+        memory[128..128 + receive_bytes.len()].copy_from_slice(receive_bytes);
+        set_running(Some(index), &memory);
+        set_current_id(service_pid);
+        let number = crate::messages::receive_service::<Machine>(128);
+        assert!(number > 0);
+        memory = user_memory();
+        let request = decode_broker_request(&memory[256..352]);
+        assert_eq!(request.operation, AUDIO_CLOSE);
+        assert_eq!(request.handle, 41);
+        assert_eq!(u64::from_le_bytes(memory[528..536].try_into().unwrap()), 8);
+
+        let reply = crate::message_abi::Reply {
+            name,
+            request: number as u64,
+            input: 1024,
+            length: 128,
+            share: 0,
+            share_write: 0,
+        };
+        let reply_bytes = bytes_of(&reply);
+        memory[128..128 + reply_bytes.len()].copy_from_slice(reply_bytes);
+        let response = broker_response_bytes(crate::audio_broker::BrokerResponse::new(0));
+        memory[1024..1152].copy_from_slice(&response);
+        set_running(Some(index), &memory);
+        set_current_id(service_pid);
+        assert_eq!(crate::messages::reply_service::<Machine>(128), 0);
+        crate::messages::release_process::<Machine>(service_pid);
+        reset_audio();
+    }
+
+    #[test]
+    fn retiring_service_invalidates_streams_without_process_cleanup() {
+        reset_audio();
+        let format = AudioFormat::stereo_s16(48_000);
+        let mut memory = vec![0u8; 512];
+        let (service_pid, index) = running_process(&memory);
+        register_broker(&mut memory, service_pid, index);
+        install_service_stream(8, 41, format);
+        crate::messages::release_process::<Machine>(service_pid);
+        assert!(unsafe { &*audio() }.find(41, 8).is_none());
+        reset_audio();
+    }
+
+    #[test]
+    fn service_exit_invalidates_only_service_streams() {
+        reset_audio();
+        let format = AudioFormat::stereo_s16(48_000);
+        let mut memory = vec![0u8; 512];
+        let (service_pid, index) = running_process(&memory);
+        register_broker(&mut memory, service_pid, index);
+        let client_pid = service_pid + 1;
+        install_service_stream(client_pid, 41, format);
+        locked::<Machine, _>(|audio| {
+            audio.install::<Machine>(client_pid, 42, format, false).unwrap();
+        });
+        release_process::<Machine>(service_pid);
+        let audio = unsafe { &*audio() };
+        assert!(audio.find(41, client_pid).is_none());
+        assert!(audio.find(42, client_pid).is_some());
+        crate::messages::release_process::<Machine>(service_pid);
+        reset_audio();
+    }
+
+    #[test]
+    fn service_streams_are_released_but_not_consumed_by_hardware() {
+        reset_audio();
+        let format = AudioFormat::stereo_s16(48_000);
+        install_service_stream(7, 41, format);
+        let hardware = locked::<Machine, _>(|audio| audio.allocate::<Machine>(7, format).unwrap());
+        let states = locked::<Machine, _>(|audio| {
+            let mut states = [AudioStreamState::EMPTY; MAX_STREAMS];
+            let count = audio.snapshots(&mut states);
+            (count, states)
+        });
+        assert_eq!(states.0, 1);
+        assert_eq!(states.1[0].handle, hardware);
+        assert_eq!(
+            consume::<Machine>(41, &mut [0; 4]),
+            Err(AudioError::InvalidState)
+        );
+        release_process::<Machine>(7);
+        assert!(unsafe { &*audio() }.streams.iter().all(|stream| !stream.active));
         reset_audio();
     }
 }

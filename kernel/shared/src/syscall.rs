@@ -5,7 +5,8 @@
 
 use crate::{console, file_calls, keyboard_layout, net, terminal_calls, text_log};
 use crate::process::{
-    ProcessTable, ARGUMENT_BYTES, EXIT_INTERRUPT, TERMINAL_CLOSED, WORKING_DIRECTORY_CAPACITY,
+    ProcessTable, ARGUMENT_BYTES, EXECUTABLE_PATH_CAPACITY, EXIT_INTERRUPT, TERMINAL_CLOSED,
+    WORKING_DIRECTORY_CAPACITY,
 };
 use crate::runtime::{self, locked, Target, ERROR_BUSY, ERROR_FULL, ERROR_NOT_FOUND};
 
@@ -102,6 +103,14 @@ pub const SYS_PING_SEND6: u64 = 146;
 pub const SYS_NET_PEER6: u64 = 147;
 pub const SYS_UDP_RECV6: u64 = 148;
 pub const SYS_SATA: u64 = 149;
+pub const SYS_EXECUTABLE_PATH: u64 = 150;
+pub const SYS_KERNEL_USB: u64 = 151;
+/// Tablet only: stream one raw image after exact card confirmation.
+pub const SYS_SD_FLASH: u64 = 152;
+/// Trial a complete live network configuration.
+pub const SYS_NETWORK_APPLY: u64 = 153;
+/// Confirm the exact pending network configuration.
+pub const SYS_NETWORK_CONFIRM: u64 = 154;
 pub const SATA_MOUNT_RO: u64 = 0;
 pub const SATA_MOUNT_RW: u64 = 1;
 pub const SATA_UNMOUNT: u64 = 2;
@@ -176,6 +185,7 @@ pub const SYS_START: u64 = 134;
 pub const SYS_SHARE_DISCARD: u64 = 135;
 
 pub const PATH_CAPACITY: usize = 512;
+const NETWORK_CONFIG_CAPACITY: usize = 4096;
 /// The program must offer this much space to read a whole file.
 pub const READ_CAPACITY: usize = 65536;
 /// The most text that one call can write.
@@ -235,6 +245,7 @@ fn dispatch_inner<T: Target>(number: u64, first: u64, second: u64, third: u64) -
         SYS_ENVIRONMENT => environment::<T>(first, second, third),
         SYS_CURRENT_DIR => current_dir::<T>(first, second),
         SYS_SET_CURRENT_DIR => set_current_dir::<T>(first),
+        SYS_EXECUTABLE_PATH => executable_path::<T>(first, second),
         SYS_WAIT_EVENT_KIND => {
             let requested = u32::try_from(first).unwrap_or(u32::MAX);
             let mask = u32::try_from(second).unwrap_or(0);
@@ -246,6 +257,9 @@ fn dispatch_inner<T: Target>(number: u64, first: u64, second: u64, third: u64) -
         SYS_NET_ADAPTER => crate::net_adapter_abi::NET_ADAPTER_UNAVAILABLE as u64,
         SYS_WIFI_DRIVER => crate::wifi_driver_abi::WIFI_DRIVER_UNAVAILABLE as u64,
         SYS_SATA => SATA_UNAVAILABLE,
+        SYS_SD_FLASH => crate::sd_flash::FlashError::Unavailable.code() as u64,
+        SYS_NETWORK_APPLY => network_apply_call::<T>(first, second),
+        SYS_NETWORK_CONFIRM => network_confirm_call::<T>(first),
         SYS_MODULE_STATUS => crate::modules::status_call::<T>(first, second) as u64,
         SYS_MODULE_CONTROL => crate::modules::control_call::<T>(first, second, third) as u64,
         SYS_MODULE_LIST => crate::modules::list_call::<T>(first, second, third),
@@ -303,7 +317,7 @@ fn dispatch_inner<T: Target>(number: u64, first: u64, second: u64, third: u64) -
         SYS_FILE_CLOSE => crate::io::close_file_call::<T>(first),
         SYS_FILE_STATUS => crate::io::file_status_call::<T>(first, second),
         SYS_FOLDER_READ => file_calls::folder_read::<T>(first, second, third),
-        SYS_KERNEL_INSTALL | SYS_KERNEL_RELOAD => u64::MAX,
+        SYS_KERNEL_INSTALL | SYS_KERNEL_RELOAD | SYS_KERNEL_USB => u64::MAX,
         SYS_TERMINAL_CREATE => terminal_calls::create::<T>() as u64,
         SYS_TERMINAL_BIND => terminal_calls::bind::<T>(first) as u64,
         SYS_TERMINAL_SEND => terminal_calls::send::<T>(first, second) as u64,
@@ -313,6 +327,18 @@ fn dispatch_inner<T: Target>(number: u64, first: u64, second: u64, third: u64) -
         SYS_TERMINAL_RESIZE => terminal_calls::resize::<T>(first, second, third) as u64,
         SYS_TERMINAL_INTERRUPT => terminal_calls::interrupt::<T>(first) as u64,
         SYS_TERMINAL_CLOSE => terminal_calls::close::<T>(first) as u64,
+        SYS_WIFI_SCAN | SYS_WIFI_CONNECT => u64::MAX,
+        SYS_WIFI_NETWORKS => 0,
+        SYS_WIFI_STATUS => {
+            let status = crate::wifi::WifiStatus::EMPTY;
+            let bytes = unsafe {
+                core::slice::from_raw_parts(
+                    core::ptr::addr_of!(status).cast::<u8>(),
+                    core::mem::size_of::<crate::wifi::WifiStatus>(),
+                )
+            };
+            if T::copy_to_user(first, bytes) { 0 } else { u64::MAX }
+        }
         _ => network_call::<T>(number, first, second, third),
     }
 }
@@ -320,6 +346,26 @@ fn dispatch_inner<T: Target>(number: u64, first: u64, second: u64, third: u64) -
 #[inline(never)]
 fn network_call<T: Target>(number: u64, first: u64, second: u64, third: u64) -> u64 {
     net::calls::dispatch::<T>(number, first, second, third)
+}
+
+#[inline(never)]
+fn network_apply_call<T: Target>(address: u64, length: u64) -> u64 {
+    if length == 0 || length > NETWORK_CONFIG_CAPACITY as u64 {
+        return net::stack::NETWORK_APPLY_INVALID as u64;
+    }
+    let mut buffer = [0; NETWORK_CONFIG_CAPACITY];
+    let input = &mut buffer[..length as usize];
+    if !T::copy_from_user(address, input) {
+        return net::stack::NETWORK_APPLY_INVALID as u64;
+    }
+    let Ok(text) = core::str::from_utf8(input) else {
+        return net::stack::NETWORK_APPLY_INVALID as u64;
+    };
+    T::network(|stack| stack.apply_network(text)) as u64
+}
+
+fn network_confirm_call<T: Target>(token: u64) -> u64 {
+    T::network(|stack| stack.confirm_network(token)) as u64
 }
 
 /// Copies a path that ends with a zero byte. Returns `None` if the program may
@@ -758,6 +804,29 @@ fn current_dir<T: Target>(address: u64, capacity: u64) -> u64 {
 }
 
 #[inline(never)]
+fn executable_path<T: Target>(address: u64, capacity: u64) -> u64 {
+    if capacity > EXECUTABLE_PATH_CAPACITY as u64 {
+        return ERROR_INVALID_OUTPUT;
+    }
+    let mut bytes = [0; EXECUTABLE_PATH_CAPACITY];
+    let length = locked::<T, _>(|table| {
+        let process_index = T::current_process()?;
+        let process = table.get(process_index);
+        let arguments = *table.arguments(process_index)?;
+        let address = arguments.executable_address::<T>(process)?;
+        if !T::read_context(process, address, &mut bytes) {
+            return None;
+        }
+        Some(bytes.iter().position(|byte| *byte == 0)?)
+    });
+    let Some(length) = length else { return negative(ERROR_NOT_FOUND); };
+    if capacity <= length as u64 || !T::copy_to_user(address, &bytes[..=length]) {
+        return ERROR_INVALID_OUTPUT;
+    }
+    length as u64
+}
+
+#[inline(never)]
 fn set_current_dir<T: Target>(address: u64) -> u64 {
     let mut path = [0; WORKING_DIRECTORY_CAPACITY];
     let Some(path_text) = copy_path::<T>(address, &mut path) else { return ERROR_INVALID_PATH; };
@@ -1123,7 +1192,7 @@ mod tests {
 
     use super::*;
     use crate::sched::State;
-    use crate::runtime::tests::{set_running, user_memory, Machine};
+    use crate::runtime::tests::{set_running, set_ticks, user_memory, Machine};
     use std::vec::Vec;
 
     const POINTER: usize = size_of::<usize>();
@@ -1155,6 +1224,27 @@ mod tests {
         assert_eq!(call(SYS_ARGUMENT, 0, 5, 8), -2);
         assert_eq!(call(SYS_ARGUMENT, 1, 0, 8), -4);
         assert_eq!(call(SYS_WAIT, 1, 0, 0), -5, "a process cannot wait for itself");
+
+        set_running(Some(0), &std::vec![0xff; EXECUTABLE_PATH_CAPACITY]);
+        assert_eq!(call(SYS_EXECUTABLE_PATH, 0, EXECUTABLE_PATH_CAPACITY, 0), 9);
+        assert_eq!(&user_memory()[..10], b"/bin/good\0");
+        assert_eq!(call(SYS_EXECUTABLE_PATH, 0, 9, 0), -2);
+        assert_eq!(call(SYS_EXECUTABLE_PATH, 0, EXECUTABLE_PATH_CAPACITY + 1, 0), -2);
+    }
+
+    #[test]
+    fn wifi_without_a_driver_reports_unavailable() {
+        set_running(None, &std::vec![0xff; size_of::<crate::wifi::WifiStatus>()]);
+        assert_eq!(call(SYS_WIFI_STATUS, 0, 0, 0), 0);
+        let output = user_memory();
+        assert_eq!(
+            u32::from_ne_bytes(output[..4].try_into().unwrap()),
+            crate::wifi::STATE_UNAVAILABLE
+        );
+        assert_eq!(call(SYS_WIFI_NETWORKS, 0, 0, 0), 0);
+        assert_eq!(call(SYS_WIFI_SCAN, 0, 0, 0), -1);
+        assert_eq!(call(SYS_WIFI_CONNECT, 0, 0, 0), -1);
+        assert_eq!(call(SYS_WIFI_STATUS, 0x1000, 0, 0), -1);
     }
 
     #[test]
@@ -1300,5 +1390,56 @@ mod tests {
             assert_eq!(dispatch::<Machine>(SYS_KILL, id, 0, 0) as i64, -4);
             assert_eq!(dispatch::<Machine>(SYS_WAIT, id, 0, 0) as i64, -4);
         }
+    }
+
+    #[test]
+    fn live_network_calls_validate_input_and_confirm_the_token() {
+        use crate::net::stack::{Config, NetworkConfig};
+        set_ticks(0);
+        Machine::network(|stack| {
+            stack.configure_network(NetworkConfig::fixed(Config {
+                mac: [2; 6],
+                ip: 0x0a00_020f,
+                netmask: 0xffff_ff00,
+                gateway: 0x0a00_0202,
+            }));
+        });
+        let candidate = b"address: 10.0.2.16/24\ngateway: 10.0.2.2\n";
+        set_running(Some(0), candidate);
+        let token = call(SYS_NETWORK_APPLY, 0, candidate.len(), 0);
+        assert!(token > 0);
+        assert_eq!(call(SYS_NETWORK_CONFIRM, token as usize, 0, 0), 0);
+        assert_eq!(call(SYS_NETWORK_CONFIRM, token as usize, 0, 0), -3);
+
+        set_running(Some(0), b"bad");
+        assert_eq!(call(SYS_NETWORK_APPLY, 0, 3, 0), -1);
+        assert_eq!(call(SYS_NETWORK_APPLY, 0, 0, 0), -1);
+        assert_eq!(call(SYS_NETWORK_APPLY, 0, 4097, 0), -1);
+        Machine::network(|stack| assert_eq!(stack.config().ip, 0x0a00_0210));
+    }
+
+    #[test]
+    fn network_confirmation_reports_timeout_after_prepare_rolls_back() {
+        use crate::net::stack::{Config, NetworkConfig};
+        set_ticks(0);
+        Machine::network(|stack| {
+            stack.configure_network(NetworkConfig::fixed(Config {
+                mac: [2; 6],
+                ip: 0x0a00_020f,
+                netmask: 0xffff_ff00,
+                gateway: 0x0a00_0202,
+            }));
+        });
+        let candidate = b"address: 10.0.2.16/24\ngateway: 10.0.2.2\n";
+        set_running(Some(0), candidate);
+        let token = call(SYS_NETWORK_APPLY, 0, candidate.len(), 0);
+        assert!(token > 0);
+        assert_eq!(Machine::network(|stack| stack.config().ip), 0x0a00_0210);
+
+        set_ticks(6000);
+        assert_eq!(call(SYS_NETWORK_CONFIRM, token as usize + 1, 0, 0), -4);
+        assert_eq!(call(SYS_NETWORK_CONFIRM, token as usize, 0, 0), -5);
+        assert_eq!(Machine::network(|stack| stack.config().ip), 0x0a00_020f);
+        assert_eq!(call(SYS_NETWORK_CONFIRM, token as usize, 0, 0), -3);
     }
 }

@@ -13,19 +13,20 @@ pub const REGISTER: u64 = 2;
 pub const START: u64 = 1;
 pub const STOP: u64 = 2;
 pub const REPLACE: u64 = 3;
+pub const RELOAD: u64 = 4;
 
 pub(crate) fn status(operation: u64, name: &[u8; 32]) -> i64 {
     let operation = from_u64(operation).unwrap_or(ZERO);
     signed_result(syscall2(SYS_MODULE_STATUS, operation, pointer(name)))
 }
 
-/// Starts, stops, or replaces a module. Paths are NUL-terminated UTF-8.
+/// Starts, stops, replaces, or reloads modules. Paths are NUL-terminated UTF-8.
 pub fn control(operation: u64, name: &str, path: &str) -> i64 {
     let mut name_buffer = [0u8; 512];
     let mut path_buffer = [0u8; 512];
     let name_bytes = name.as_bytes();
     let path_bytes = path.as_bytes();
-    if name_bytes.is_empty()
+    if (operation != RELOAD && name_bytes.is_empty())
         || name_bytes.len() >= name_buffer.len()
         || path_bytes.len() >= path_buffer.len()
     {
@@ -39,6 +40,11 @@ pub fn control(operation: u64, name: &str, path: &str) -> i64 {
         pointer(name_buffer.as_ptr()),
         pointer(path_buffer.as_ptr()),
     ))
+}
+
+/// Reloads the module configuration through syscall 82.
+pub fn reload() -> i64 {
+    control(RELOAD, "", "/MantOS/conf/modules.yml")
 }
 
 /// Copies up to `output.len()` records after a configuration slot index.

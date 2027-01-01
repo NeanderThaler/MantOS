@@ -56,6 +56,17 @@ mod tests {
         assert_eq!(start.stack_bytes & 0xfff, THREAD_START_GROW_VERSION);
         assert_eq!(start.stack_bytes & !0xfff, 2 * PAGE_SIZE);
     }
+
+    #[test]
+    fn x86_start_uses_the_call_wrapper() {
+        #[cfg(target_arch = "x86_64")]
+        {
+            assert_eq!(start_entry(), mantos_sdk_thread_entry as *const () as usize);
+            assert_ne!(start_entry(), mantos_sdk_thread_entry_impl as *const () as usize);
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        assert_eq!(start_entry(), thread_entry as *const () as usize);
+    }
 }
 
 /// A running thread and the user stack belonging to it.
@@ -94,13 +105,40 @@ impl Thread {
     }
 }
 
-extern "C" fn thread_entry(call: usize) {
+#[cfg(target_arch = "x86_64")]
+core::arch::global_asm!(
+    ".text",
+    ".global mantos_sdk_thread_entry",
+    "mantos_sdk_thread_entry:",
+    "call mantos_sdk_thread_entry_impl",
+    "1: jmp 1b",
+);
+
+#[cfg(target_arch = "x86_64")]
+extern "C" {
+    fn mantos_sdk_thread_entry();
+}
+
+#[no_mangle]
+extern "C" fn mantos_sdk_thread_entry_impl(call: usize) {
     let call = call as *const usize;
     let function: extern "C" fn(usize) = unsafe { core::mem::transmute(call.read()) };
     let argument = unsafe { call.add(1).read() };
     let join = unsafe { call.add(2).read() };
     function(argument);
     exit_thread(join);
+}
+
+// iretq enters with a page-aligned RSP. The wrapper's call supplies the
+// return address and the eight-byte offset required by the x86-64 ABI.
+#[cfg(target_arch = "x86_64")]
+fn start_entry() -> usize {
+    mantos_sdk_thread_entry as *const () as usize
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn start_entry() -> usize {
+    mantos_sdk_thread_entry_impl as *const () as usize
 }
 
 /// Starts a function on a bounded stack in this program's address space. The
@@ -170,7 +208,7 @@ fn spawn_impl(
     }
     let number = if grow {
         let start = Start {
-            entry: thread_entry as *const () as usize,
+            entry: start_entry(),
             stack_top: stack + stack_bytes,
             argument: call,
             thread_pointer: tls,
@@ -179,7 +217,7 @@ fn spawn_impl(
         signed_result(syscall1(SYS_THREAD_START_GROW, ptr(&start)))
     } else {
         let start = LegacyStart {
-            entry: thread_entry as *const () as usize,
+            entry: start_entry(),
             stack_top: stack + stack_bytes,
             argument: call,
             thread_pointer: tls,

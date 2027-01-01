@@ -10,6 +10,7 @@ use core::ops::{Deref, DerefMut};
 use crate::blocks::order_for;
 use crate::console::Console;
 use crate::files::FileSystem;
+use crate::loader::DetailedLoadError;
 use crate::messages::Messages;
 use crate::net::stack::Stack;
 use crate::program_memory::ProgramMemory;
@@ -28,6 +29,13 @@ pub const ERROR_FULL: i32 = -2;
 pub const ERROR_NO_MEMORY: i32 = -3;
 pub const ERROR_NOT_FOUND: i32 = -4;
 pub const ERROR_BUSY: i32 = -5;
+
+/// A detailed program load or start failure.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DetailedStartError {
+    Load(DetailedLoadError),
+    Code(i32),
+}
 
 /// Packed launch text, read without requiring a contiguous kernel buffer.
 pub trait TextSource {
@@ -175,6 +183,13 @@ pub trait Target: Threads + ProgramMemory {
         crate::audio::backend_available::<Self>()
     }
 
+    /// Whether the target has a checked device-period path for service-owned
+    /// streams. Targets without one reject service audio with
+    /// `DeviceUnavailable` instead of leaving PCM queues undrained.
+    fn service_audio_available() -> bool {
+        false
+    }
+
     /// Writes one kernel diagnostic line.
     fn log(text: &str);
 
@@ -183,6 +198,11 @@ pub trait Target: Threads + ProgramMemory {
     /// Loads a program. Returns the record of its memory and its first address,
     /// or one of the error codes above.
     fn load(path: &str) -> Result<(Process, u64), i32>;
+    /// Loads a program with detailed errors. Existing targets keep their old
+    /// loader and only translate its error code.
+    fn load_detailed(path: &str) -> Result<(Process, u64), DetailedLoadError> {
+        Self::load(path).map_err(DetailedLoadError::from)
+    }
     /// Loads an ELF image retained in allocator-owned pages.
     fn load_memory(path: &str, first: u64, length: usize) -> Result<(Process, u64), i32>;
     fn write_process_context(process: &Process, address: u64, input: &[u8]) -> bool {
@@ -243,9 +263,11 @@ pub trait Target: Threads + ProgramMemory {
         arguments: &dyn TextSource,
         environment: &dyn TextSource,
         working_directory: Option<&str>,
+        path: &str,
     ) -> Result<crate::process::Arguments, i32> {
         if arguments.len() > crate::process::ARGUMENT_BYTES
             || environment.len() > crate::process::ARGUMENT_BYTES
+            || path.len() >= crate::process::EXECUTABLE_PATH_CAPACITY
             || working_directory
                 .is_some_and(|path| path.len() >= crate::process::WORKING_DIRECTORY_CAPACITY)
         {
@@ -281,6 +303,16 @@ pub trait Target: Threads + ProgramMemory {
         copy_source(arguments, base)?;
         let environment_base = base + arguments.len() as u64;
         copy_source(environment, environment_base)?;
+        let executable = environment_base + environment.len() as u64;
+        if !Self::write_process_context(process, executable, path.as_bytes())
+            || !Self::write_process_context(
+                process,
+                executable + path.len() as u64,
+                b"\0",
+            )
+        {
+            return Err(ERROR_NO_MEMORY);
+        }
         let directory_length = if let Some(path) = working_directory {
             let length = path.len();
             let mut bytes = [0; crate::process::WORKING_DIRECTORY_CAPACITY];
@@ -474,12 +506,69 @@ pub trait Target: Threads + ProgramMemory {
     }
 }
 
+#[derive(Clone, Copy)]
+struct StackWarning {
+    name: [u8; crate::process::NAME_CAPACITY],
+    used: usize,
+    threads: usize,
+}
+
+fn record_stack_warning<T: Target>(
+    warning: &mut Option<StackWarning>,
+    name: [u8; crate::process::NAME_CAPACITY],
+    used: usize,
+) {
+    if used <= T::STACK_SIZE / 4 * 3 {
+        return;
+    }
+    if let Some(current) = warning {
+        current.threads += 1;
+        if used > current.used {
+            current.name = name;
+            current.used = used;
+        }
+    } else {
+        *warning = Some(StackWarning {
+            name,
+            used,
+            threads: 1,
+        });
+    }
+}
+
+fn report_stack_warning<T: Target>(warning: Option<StackWarning>) {
+    let Some(warning) = warning else { return };
+    let length = warning
+        .name
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(warning.name.len());
+    let name = core::str::from_utf8(&warning.name[..length]).unwrap_or("?");
+    if warning.threads == 1 {
+        let _ = writeln!(
+            KernelLog::<T>(core::marker::PhantomData),
+            "kernel stack nearly full: {} of {} bytes used by {name}",
+            warning.used,
+            T::STACK_SIZE
+        );
+    } else {
+        let _ = writeln!(
+            KernelLog::<T>(core::marker::PhantomData),
+            "kernel stack nearly full: {} of {} bytes used by {name} ({} threads)",
+            warning.used,
+            T::STACK_SIZE,
+            warning.threads
+        );
+    }
+}
+
 /// Releases records and kernel stacks of additional threads that have already
 /// left. The calling thread is never in this set.
 pub(crate) fn reap_finished_threads<T: Target>() {
-    locked::<T, _>(|table| {
+    let warning = locked::<T, _>(|table| {
+        let mut warning = None;
         if table.finished_threads() == 0 {
-            return;
+            return warning;
         }
         let length = table.len();
         for thread in 0..length {
@@ -487,11 +576,15 @@ pub(crate) fn reap_finished_threads<T: Target>() {
                 && table.get(thread).state == State::Exited
                 && T::process_state(thread) == State::Exited
             {
-                T::release_thread(thread);
+                let name = table.get(thread).name;
+                let used = T::release_thread(thread);
                 table.remove_thread(thread);
+                record_stack_warning::<T>(&mut warning, name, used);
             }
         }
+        warning
     });
+    report_stack_warning::<T>(warning);
 }
 
 /// Runs one operation on the table with interrupts disabled.
@@ -553,13 +646,15 @@ fn reap<T: Target>(index: usize) -> Option<Process> {
             table.len()
         }
     });
+    let mut warning = None;
     for thread in 0..length {
         let additional = locked::<T, _>(|table| {
             thread != index && table.is_thread(thread) && table.program_index(thread) == index
         });
         if additional {
-            locked::<T, _>(|table| table.remove_thread(thread));
-            T::release_thread(thread);
+            let process = locked::<T, _>(|table| table.remove_thread(thread));
+            let used = T::release_thread(thread);
+            record_stack_warning::<T>(&mut warning, process.name, used);
         }
     }
     let (process, _) = locked::<T, _>(|table| table.remove(index));
@@ -580,6 +675,7 @@ fn reap<T: Target>(index: usize) -> Option<Process> {
             T::STACK_SIZE
         );
     }
+    report_stack_warning::<T>(warning);
     Some(process)
 }
 
@@ -601,6 +697,26 @@ pub(crate) fn make_place<T: Target>() -> Result<(), i32> {
 /// Loads a program and starts it. Returns its process ID.
 pub fn start<T: Target>(path: &str, arguments: &[&str]) -> Result<u32, i32> {
     start_inner::<T>(path, &SliceText(arguments), None, false, None)
+}
+
+/// Loads and starts a program without hiding detailed load failures.
+pub fn start_detailed<T: Target>(
+    path: &str,
+    arguments: &[&str],
+) -> Result<u32, DetailedStartError> {
+    let arguments = SliceText(arguments);
+    if arguments.len() > crate::process::ARGUMENT_BYTES {
+        return Err(DetailedStartError::Code(ERROR_INVALID));
+    }
+    load_and_start_with::<T, u32, DetailedStartError>(
+        false,
+        || T::load_detailed(path).map_err(DetailedStartError::Load),
+        |program| {
+            start_held::<T>(path, program, &arguments, false, None, &[], None)
+                .map(|(id, _)| id)
+                .map_err(DetailedStartError::Code)
+        },
+    )
 }
 
 /// Starts a kernel-owned program, not a child of the calling process.
@@ -712,6 +828,21 @@ fn load_and_start<T: Target, R>(
     detached: bool,
     start: impl FnOnce((Process, u64)) -> Result<R, i32>,
 ) -> Result<R, i32> {
+    load_and_start_with::<T, R, i32>(
+        detached,
+        move || match saved {
+            Some((first, length)) => T::load_memory(path, first, length),
+            None => T::load(path),
+        },
+        start,
+    )
+}
+
+fn load_and_start_with<T: Target, R, E>(
+    detached: bool,
+    load: impl FnOnce() -> Result<(Process, u64), E>,
+    start: impl FnOnce((Process, u64)) -> Result<R, E>,
+) -> Result<R, E> {
     let alone = detached || T::current_process().is_none();
     if alone {
         T::hold();
@@ -723,10 +854,7 @@ fn load_and_start<T: Target, R>(
             break;
         }
     }
-    let program = match saved {
-        Some((first, length)) => T::load_memory(path, first, length),
-        None => T::load(path),
-    };
+    let program = load();
     if !alone {
         // No other start may choose the same place before this one has filled it.
         T::hold();
@@ -751,12 +879,19 @@ fn start_held<T: Target>(
         .then(T::current_process)
         .flatten()
         .map(|index| locked::<T, _>(|table| *table.get(index)));
+    // The filesystem loader treats a launch path without a leading slash as root-relative.
+    let mut executable = [0; crate::process::EXECUTABLE_PATH_CAPACITY];
+    let executable_length = crate::process::normalize_executable_path(path, "/", &mut executable)
+        .ok_or(ERROR_INVALID)?;
+    let launch_path = core::str::from_utf8(&executable[..executable_length])
+        .map_err(|_| ERROR_INVALID)?;
     let arguments = T::write_context(
         &mut memory,
         parent_record.as_ref(),
         arguments,
         environment,
         working_directory,
+        launch_path,
     );
     let arguments = arguments.inspect_err(|_| T::free_memory(&memory))?;
     let arguments = Some(arguments);
@@ -921,8 +1056,8 @@ pub fn exit_with_reason<T: Target>(status: i32, reason: EndReason) -> ! {
     if !already_ended {
         let id = T::current_id();
         crate::io::release_process::<T>(id);
-        crate::messages::release_process::<T>(id);
         crate::audio::release_process::<T>(id);
+        crate::messages::release_process::<T>(id);
         T::release_resources(id);
         report_startup_exit::<T>(index, status);
         if let Some(waiter) = locked::<T, _>(|table| table.end_with_reason(index, status, reason)) {
@@ -1050,8 +1185,8 @@ fn kill_with_reason<T: Target>(id: u32, status: i32, reason: EndReason) -> Resul
             return Ok(());
         }
         crate::io::release_process::<T>(id);
-        crate::messages::release_process::<T>(id);
         crate::audio::release_process::<T>(id);
+        crate::messages::release_process::<T>(id);
         T::release_resources(id);
         for thread in 0..length {
             let member = locked::<T, _>(|table| {
@@ -1287,6 +1422,7 @@ pub(crate) mod tests {
         messages: Messages,
         startable: bool,
         audio_backend_available: bool,
+        service_audio_available: bool,
         /// Blocks in use, and how many more there are.
         blocks: usize,
         available: usize,
@@ -1312,6 +1448,7 @@ pub(crate) mod tests {
         memory: Vec<u8>,
         context: Vec<u8>,
         printed: String,
+        stack_used: usize,
     }
 
     std::thread_local! {
@@ -1324,6 +1461,7 @@ pub(crate) mod tests {
             messages: Messages::new(),
             startable: true,
             audio_backend_available: true,
+            service_audio_available: true,
             blocks: 0,
             available: usize::MAX,
             map_fails: false,
@@ -1344,6 +1482,7 @@ pub(crate) mod tests {
             memory: Vec::new(),
             context: Vec::new(),
             printed: String::new(),
+            stack_used: 0,
         }) };
     }
 
@@ -1434,9 +1573,13 @@ pub(crate) mod tests {
         machine(|machine| machine.audio_backend_available = value);
     }
 
+    pub(crate) fn set_service_audio_available(value: bool) {
+        machine(|machine| machine.service_audio_available = value);
+    }
+
     pub(crate) fn crash_process(id: u32) {
-        crate::messages::release_process::<Machine>(id);
         crate::audio::release_process::<Machine>(id);
+        crate::messages::release_process::<Machine>(id);
         machine(|machine| {
             if let Some(index) = machine.table.find(id) {
                 machine
@@ -1548,7 +1691,7 @@ pub(crate) mod tests {
     }
 
     impl Threads for Machine {
-        const STACK_SIZE: usize = 16384;
+        const STACK_SIZE: usize = 32768;
         fn current_thread() -> usize {
             0
         }
@@ -1676,8 +1819,8 @@ pub(crate) mod tests {
                     "still uses its stack"
                 );
                 machine.states[process] = State::Empty;
-            });
-            0
+                machine.stack_used
+            })
         }
         fn exit_thread() -> ! {
             panic!("thread ended")
@@ -1747,6 +1890,10 @@ pub(crate) mod tests {
                 || crate::audio::backend_available::<Self>()
         }
 
+        fn service_audio_available() -> bool {
+            machine(|machine| machine.service_audio_available)
+        }
+
         fn log(text: &str) {
             machine(|machine| machine.printed.push_str(text));
         }
@@ -1762,7 +1909,10 @@ pub(crate) mod tests {
                 assert_eq!(kill::<Self>(id), Ok(()));
                 machine(|machine| machine.current = current);
             }
-            if path != "/bin/good" && !path.starts_with("/MantOS/kernel/current/") {
+            if path != "/bin/good"
+                && path != "bin/good"
+                && !path.starts_with("/MantOS/kernel/current/")
+            {
                 return Err(ERROR_NOT_FOUND);
             }
             let pages = Process {
@@ -1817,6 +1967,7 @@ pub(crate) mod tests {
             }
             STACK.with(|stack| {
                 let stack = &mut *stack.borrow_mut();
+                stack.prepare(|| None, || Self::now(), || Self::clock_us());
                 let result = operation(stack);
                 while let Some(frame) = stack.frame_to_send().map(<[u8]>::to_vec) {
                     stack.frame_sent();
@@ -1868,6 +2019,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn detailed_start_separates_load_and_start_errors() {
+        reset_processes();
+        set_startable(true);
+        assert_eq!(
+            start_detailed::<Machine>("/bin/bad", &[]),
+            Err(DetailedStartError::Load(DetailedLoadError::NotFound))
+        );
+        let too_long = "a".repeat(crate::process::ARGUMENT_BYTES);
+        assert_eq!(
+            start_detailed::<Machine>("/bin/bad", &[too_long.as_str()]),
+            Err(DetailedStartError::Code(ERROR_INVALID))
+        );
+        set_startable(false);
+        assert_eq!(
+            start_detailed::<Machine>("/bin/good", &[]),
+            Err(DetailedStartError::Code(ERROR_NO_MEMORY))
+        );
+        set_startable(true);
+        reset_processes();
+    }
+
+    #[test]
     fn a_failed_start_leaves_nothing_behind() {
         assert_eq!(start::<Machine>("/bin/bad", &[]), Err(ERROR_NOT_FOUND));
         let too_long = "a".repeat(crate::process::ARGUMENT_BYTES);
@@ -1907,6 +2080,16 @@ pub(crate) mod tests {
             let stored = *table.arguments(index).unwrap();
             let process = table.get(index);
             assert_eq!(process.context_pages, 3);
+            let mut executable = [0; crate::process::EXECUTABLE_PATH_CAPACITY];
+            let path_length = b"/bin/good".len();
+            let executable_address = stored.executable_address::<Machine>(process).unwrap();
+            assert!(Machine::read_context(
+                process,
+                executable_address,
+                &mut executable[..=path_length]
+            ));
+            assert_eq!(&executable[..path_length], b"/bin/good");
+            assert_eq!(executable[path_length], 0);
             let mut output = std::vec![0; 6000];
             for (index, text) in arguments.iter().enumerate() {
                 let length = stored.get::<Machine>(process, index, &mut output);
@@ -1917,6 +2100,21 @@ pub(crate) mod tests {
             let of_environment =
                 |index| stored.length::<Machine>(process, stored.environment_address, 2, index);
             assert_eq!([0, 1, 2].map(of_environment), [Some(6), Some(5000), None]);
+        });
+    }
+
+    #[test]
+    fn root_relative_launch_paths_are_retained_as_absolute_paths() {
+        let id = start::<Machine>("bin/good", &[]).unwrap();
+        locked::<Machine, _>(|table| {
+            let index = table.find(id).unwrap();
+            let stored = *table.arguments(index).unwrap();
+            let process = table.get(index);
+            let address = stored.executable_address::<Machine>(process).unwrap();
+            let mut output = [0; crate::process::EXECUTABLE_PATH_CAPACITY];
+            assert!(Machine::read_context(process, address, &mut output));
+            let length = output.iter().position(|byte| *byte == 0).unwrap();
+            assert_eq!(&output[..length], b"/bin/good");
         });
     }
 
@@ -2215,6 +2413,74 @@ pub(crate) mod tests {
         assert!(!interrupt::<Machine>(parent));
         assert!(is_running::<Machine>(parent));
         assert!(!is_running::<Machine>(child));
+    }
+
+    #[test]
+    fn finished_additional_threads_report_their_stack_warning_once() {
+        let id = start::<Machine>("/bin/good", &[]).unwrap();
+        let index = running_index(id);
+        let (thread, _) = locked::<Machine, _>(|table| table.add_thread(index));
+        machine(|machine| {
+            let length = machine.states.len().max(thread + 1);
+            machine.states.resize(length, State::Empty);
+            machine.states[thread] = State::Exited;
+            machine.stack_used = 24 * 1024 + 1;
+        });
+        locked::<Machine, _>(|table| table.mark_thread_exited(thread));
+        reap_finished_threads::<Machine>();
+        let output = printed();
+        assert_eq!(output.matches("kernel stack nearly full").count(), 1);
+        assert!(output.contains("24577 of 32768 bytes used by good"));
+        assert_eq!(locked::<Machine, _>(|table| table.additional_threads()), 0);
+        reap_finished_threads::<Machine>();
+        assert_eq!(printed(), "");
+    }
+
+    #[test]
+    fn additional_threads_at_or_below_the_warning_threshold_are_not_reported() {
+        assert_eq!(<Machine as Threads>::STACK_SIZE, 32 * 1024);
+        for used in [24 * 1024 - 1, 24 * 1024] {
+            let id = start::<Machine>("/bin/good", &[]).unwrap();
+            let index = running_index(id);
+            let (thread, _) = locked::<Machine, _>(|table| table.add_thread(index));
+            machine(|machine| {
+                let length = machine.states.len().max(thread + 1);
+                machine.states.resize(length, State::Empty);
+                machine.states[thread] = State::Exited;
+                machine.stack_used = used;
+            });
+            locked::<Machine, _>(|table| table.mark_thread_exited(thread));
+            reap_finished_threads::<Machine>();
+            assert_eq!(printed(), "");
+            assert_eq!(locked::<Machine, _>(|table| table.additional_threads()), 0);
+        }
+    }
+
+    #[test]
+    fn reap_reports_additional_threads_before_freeing_the_program() {
+        let id = start::<Machine>("/bin/good", &[]).unwrap();
+        let index = running_index(id);
+        let threads = locked::<Machine, _>(|table| {
+            let (first, _) = table.add_thread(index);
+            let (second, _) = table.add_thread(index);
+            [first, second]
+        });
+        machine(|machine| {
+            let length = machine.states.len().max(threads[1] + 1);
+            machine.states.resize(length, State::Empty);
+            for thread in [index, threads[0], threads[1]] {
+                machine.states[thread] = State::Exited;
+            }
+            machine.stack_used = <Machine as Threads>::STACK_SIZE / 4 * 3 + 1;
+        });
+        locked::<Machine, _>(|table| {
+            table.end(index, 0);
+        });
+        assert!(reap::<Machine>(index).is_some());
+        let output = printed();
+        assert_eq!(output.matches("kernel stack nearly full").count(), 2);
+        assert!(output.contains("(2 threads)"));
+        assert_eq!(locked::<Machine, _>(|table| table.count()), 0);
     }
 
     #[test]

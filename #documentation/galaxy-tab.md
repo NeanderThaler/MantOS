@@ -42,11 +42,11 @@ The test image of the accelerator (below) measures a copy scaled by two:
 - It does not see the processor's caches: the cache lines of the source are written back before it starts.
 - It does not raise an interrupt here; the driver waits for its flag, at most 0.1 s, and resets it after that.
 
-`build.py --system --g2d` builds an image that fills the screen, copies a test picture scaled by two and a small part of it, checks every pixel and measures both ways.
+`tablet_build.py --system --g2d` builds an image that fills the screen, copies a test picture scaled by two and a small part of it, checks every pixel and measures both ways.
 
 Every 30 seconds the log says how long the desktop's drawing calls and the copies to the screen took (`UI: desktop drawn` and `shown`). A first picture of the desktop takes about 6 ms to draw and 4 ms to show; small changes such as the status in the taskbar take well below 1 ms.
 
-`build.py --system --repaint-timing` also measures each full desktop repaint, including the pointer, and adds `UI: desktop repainted` to the same 30-second report when calls occurred. Elapsed times use the kernel's wrapping microsecond clock; totals saturate instead of overflowing. The option is off by default. When enabled, the timer reads the clock twice per repaint and updates a fixed-size counter, without allocating or logging per repaint. These diagnostics describe kernel timing only; a build or emulator cannot establish real display performance.
+`tablet_build.py --system --repaint-timing` also measures each full desktop repaint, including the pointer, and adds `UI: desktop repainted` to the same 30-second report when calls occurred. Elapsed times use the kernel's wrapping microsecond clock; totals saturate instead of overflowing. The option is off by default. When enabled, the timer reads the clock twice per repaint and updates a fixed-size counter, without allocating or logging per repaint. These diagnostics describe kernel timing only; a build or emulator cannot establish real display performance.
 
 ## Buttons and touch
 
@@ -74,10 +74,10 @@ Where a finger comes down decides until it lifts, so a drag over the keyboard ty
 | Home, held 1.5 s | Restarts into LineageOS |
 | Volume Down, Power | Switches the view, like the View key |
 
-MantOS returns to LineageOS after Home is held, after 5 minutes without a touch or button, and at the latest after 10 minutes. `build.py --idle` and `--seconds` change the two times, and 0 turns a limit off:
+MantOS returns to LineageOS after Home is held, after 5 minutes without a touch or button, and at the latest after 10 minutes. `tablet_build.py --idle` and `--seconds` change the two times, and 0 turns a limit off:
 
 ```sh
-python3 kernel/arm/tab/build.py --system --seconds 0 --idle 0    # stays until Home is held
+python3 tools/build/tablet_build.py --system --seconds 0 --idle 0    # stays until Home is held
 ```
 
 The command `battery` in a shell or over telnet shows the charge and what flows out of or into the battery, to see what the tablet draws; unplug the cable for that. Telnet does not switch the screen on.
@@ -88,16 +88,16 @@ While the battery supplies the tablet (negative average current), the screen com
 
 The host tests use fake readings and registers; they do not measure physical charging, temperature, or shutdown behavior.
 
-After 30 seconds without a touch or button the screen goes off: MantOS blanks the panel and takes its power ([display.rs](../kernel/arm/rust/src/tab/display.rs)), while programs, Wi-Fi, telnet and the web server go on. A button switches it on again, which takes about 0.4 s, and does nothing else. A touch does not: without power to the panel the touch controller reports no finger. The panel forgets its colours without power, so MantOS sends them again. They are computed for each single panel; read them once in LineageOS and give the file to `build.py --gamma`, without which the screen stays on:
+After 30 seconds without a touch or button the screen goes off: MantOS blanks the panel and takes its power ([display.rs](../kernel/arm/rust/src/tab/display.rs)), while programs, Wi-Fi, telnet and the web server go on. A button switches it on again, which takes about 0.4 s, and does nothing else. A touch does not: without power to the panel the touch controller reports no finger. The panel forgets its colours without power, so MantOS sends them again. They are computed for each single panel; read them once in LineageOS and give the file to `tablet_build.py --gamma`, without which the screen stays on:
 
 ```powershell
 adb root
 adb shell "dmesg -c >/dev/null; cat /sys/class/lcd/panel/gamma_table >/dev/null; dmesg" > target\tab\panel\gamma.txt
 ```
 
-`build.py --screen-off` sets the time in seconds, and 0 leaves the screen on.
+`tablet_build.py --screen-off` sets the time in seconds, and 0 leaves the screen on.
 
-Start such an image with `trial.py run … --stay`, which does not wait for LineageOS. Not tried for hours: whether the battery charges, and the screen being on. After several hours the log in RAM starts over at its beginning, and a reset by the watchdog or the power button may then start MantOS once more before LineageOS.
+Start such an image with `tools/trials/tablet/trial.py run … --stay`, which does not wait for LineageOS. Not tried for hours: whether the battery charges, and the screen being on. After several hours the log in RAM starts over at its beginning, and a reset by the watchdog or the power button may then start MantOS once more before LineageOS.
 
 [ui.rs](../kernel/arm/rust/src/tab/ui.rs) polls 50 times a second, in the thread which also feeds the watchdog. Its lines in the log start with `UI:`: pin states, supply registers, the controller's identity, the first touches and every change of a button. If the controller does not answer, a bus scan follows and the rest goes on.
 
@@ -106,7 +106,7 @@ Start such an image with `trial.py run … --stay`, which does not wait for Line
 The chip needs Samsung's firmware and settings, `bcmdhd_sta.bin` and `nvram_net.txt_4354_a1` from `/system/etc/wifi` of LineageOS. They are not part of the repository. With them, MantOS loads the firmware, lists the networks around and, if the build names a network, joins it. The desktop's **Wi-Fi** window can also scan at runtime, show RSSI/channel/security, and connect to a WPA2-PSK network after password entry. The firmware has no WPA2 login of its own, so [wpa.rs](../kernel/shared/src/net/wpa.rs) does the handshake and runtime PMK derivation. A lost link starts the chip over. The build's network is joined again after a lost link or a scan, until the desktop connects to another one.
 
 ```sh
-python3 kernel/arm/tab/build.py --system --wifi <folder with both files> \
+python3 tools/build/tablet_build.py --system --wifi <folder with both files> \
     --env <file with WIFI_NAME and WIFI_PASSWORD> --mac <tablet's address> --seconds 150
 ```
 
@@ -122,10 +122,10 @@ Two things to know about the chip:
 While MantOS runs, the tablet is a serial port on its micro-USB cable (CDC-ACM with the test IDs `1209:0001` of pid.codes), for which Windows uses its own `usbser.sys`. It shows the whole log from the start, and typed lines go to an `msh` of its own. Start this on the PC before or during the run:
 
 ```powershell
-py kernel\arm\tab\usb_console.py        # --port COM5 if it does not find the port
+py tools\trials\tablet\usb_console.py        # --port COM5 if it does not find the port
 ```
 
-[usb_console.py](../kernel/arm/tab/usb_console.py) needs only Python. It waits for the port, also again after each restart, and keeps what it shows in `target\tab\logs\usb-<time>.txt`. A line `^c` sends Ctrl+C to the running program; Ctrl+C ends the script.
+[usb_console.py](../tools/trials/tablet/usb_console.py) needs only Python. It waits for the port, also again after each restart, and keeps what it shows in `target\tab\logs\usb-<time>.txt`. A line `^c` sends Ctrl+C to the running program; Ctrl+C ends the script.
 
 In MantOS a thread polls the controller, without interrupts:
 
@@ -146,16 +146,16 @@ adb shell "cd /mnt/media_rw/XXXX-XXXX/mantos && mkdir -p kernel && cd kernel && 
 
 Running this again empties the kernels on the card.
 
-The MantOS in the recovery partition is also the loader: when it boots, it reads the kernel from the card, checks its size and SHA-256 and starts it from memory. A new kernel gets one trial start and stays only once it has a network address; without Wi-Fi firmware in the build, after a minute. If it fails, the installed MantOS takes over and leaves the card alone until the next boot; then the kernel before starts from the card, or the installed one if there is none. A confirmed kernel from the card is not reset for lack of a network. A kernel started with `kernel reload` or `push.py` does not look at the card.
+The MantOS in the recovery partition is also the loader: when it boots, it reads the kernel from the card, checks its size and SHA-256 and starts it from memory. A new kernel gets one trial start and stays only once it has a network address; without Wi-Fi firmware in the build, after a minute. If it fails, the installed MantOS takes over and leaves the card alone until the next boot; then the kernel before starts from the card, or the installed one if there is none. A confirmed kernel from the card is not reset for lack of a network. A kernel started with `kernel reload` or `tools/trials/tablet/push.py` does not look at the card.
 
 A kernel image holds the Wi-Fi and system passwords it was built with, so whoever takes the card can read them.
 
 ## Uploading a new kernel
 
-By default, the running MantOS can start another tablet image from memory, without LineageOS and without writing anything ([reload.rs](../kernel/arm/rust/src/tab/reload.rs)). `push.py` sends an image over Wi-Fi, starts it and checks that it, and not the installed one, answers afterwards:
+By default, the running MantOS can start another tablet image from memory, without LineageOS and without writing anything ([reload.rs](../kernel/arm/rust/src/tab/reload.rs)). `tools/trials/tablet/push.py` sends an image over Wi-Fi, starts it and checks that it, and not the installed one, answers afterwards:
 
 ```sh
-py kernel/arm/tab/push.py target/tab/tab-system.img TABLET-ADDRESS --env .env
+py tools/trials/tablet/push.py target/tab/tab-system.img TABLET-ADDRESS --env .env
 ```
 
 In the shell it is `kernel reload FILE [SHA256]`. This RAM-only flow does not write the card. The image lasts until the next restart; then the one in the recovery partition runs again. If a reloaded kernel crashes, hangs or has no network address after 3 minutes, the watchdog resets the tablet and the installed MantOS starts again, whose log of the failed run is in `/tmp/previous.log`. A crash of the installed MantOS still leads to LineageOS. Home held, and `restart`, lead to LineageOS from both.
@@ -163,7 +163,7 @@ In the shell it is `kernel reload FILE [SHA256]`. This RAM-only flow does not wr
 To upload the same image and stage it on the prepared card instead, add `--install`:
 
 ```sh
-py kernel/arm/tab/push.py target/tab/tab-system.img TABLET-ADDRESS --env .env --install
+py tools/trials/tablet/push.py target/tab/tab-system.img TABLET-ADDRESS --env .env --install
 ```
 
 This runs `kernel install FILE`, which writes the image and reads it back. The successful shell response is `kernel: written to the card. It gets one trial start at the next boot from recovery.`; `push.py` accepts only this tablet confirmation, not the PC response. A rejected, missing or ambiguous response is an error. A successful install stages one trial at the next restart. It does not reload the running kernel, restart the tablet or make the new kernel active.
@@ -172,7 +172,24 @@ This runs `kernel install FILE`, which writes the image and reads it back. The s
 
 ## microSD card
 
-MantOS reads the card in the slot and shows its files in `/sd`, where programs can also start (`/sd/mantos/bin/hello`). It takes FAT32, FAT16 or exFAT behind an MBR, a GPT or no partition table, and names any other file system without touching it. The card holds the user's data, so MantOS writes only into the sectors of files which were made there beforehand: the text of the kernel log into `mantos/log.txt`, and kernels into `mantos/kernel` (see below). It never changes the FAT or bitmap, directories or other sectors ([log_file.rs](../kernel/shared/src/log_file.rs) refuses every other write), and it writes nothing into a file which does not start with zeros or its own `MANTOS LOG` line.
+MantOS reads the card in the slot and shows its files in `/sd`, where programs can also start (`/sd/mantos/bin/hello`). It takes FAT32, FAT16 or exFAT behind an MBR, a GPT or no partition table, and names any other file system without touching it. FAT32 files can be created, changed, renamed and deleted normally, including the FAT and directory updates needed for those operations. FAT16 and exFAT remain read-only because their drivers currently implement reads only. Raw sector writes are a separate, guarded operation: they remain limited to the prepared log file `mantos/log.txt` and prepared kernel files in `mantos/kernel` (see below), and those mappings are refreshed after filesystem changes. The log writer still accepts only a file which starts with zeros or its own `MANTOS LOG` line.
+
+### Disposable disk-program build
+
+`python3 tools/build/tablet_build.py --system --disk-programs --out NEW_DIRECTORY`
+builds `tab-system-disk-programs.img` and a new `tab-disk-programs.img` FAT32
+fixture. The fixture contains the known-good `hello` ELF at
+`/mantos/bin/hello` and a separate copy at `/mantos/fallback/hello`. Rebuilding
+replaces only a fixture protected by its `.tab-disk-programs.img.fixture`
+sidecar; an unrelated existing image or marker is refused.
+
+Only this variant omits the embedded `/bin/hello` and mounts the fixture through
+read-only block and filesystem policies. It starts the current image, then the
+fallback after a missing or malformed current image, and reports the reason.
+I/O and allocation failures do not trigger a fallback. Log writing, kernel
+installation, kernel confirmation, and card-kernel reload are disabled for this
+fixture. The default `--system` build retains its normal writable SD policy,
+log/kernel handling, and embedded `/bin/hello` recovery path.
 
 Prepare the card from LineageOS with the programs of a tablet build. LineageOS mounts the card only after the screen is unlocked once after a restart. `XXXX-XXXX` is the card's folder, as `adb shell ls /mnt/media_rw` shows it:
 
@@ -214,11 +231,19 @@ verified a normal LineageOS boot. Its full-partition SHA-256 checks matched the
 original `BOOT` and `RECOVERY`. This was a recovery trial, not a complete restore
 test from the PC backups. The microSD card was removed for the trial.
 
+## Pinned internal boot on the SM-T805
+
+An owner-approved trial of the `0140e015` loader and slot B pair passed: after full shutdown and USB disconnect, Power alone started MantOS from internal FAT32 (slot B, generation 4). Authenticated Telnet and HTTP answered, and USB serial enumerated. The original TWRP hash was verified after the BOOT write; booting TWRP from that configuration and restoring BOOT through Download Mode were not retested. The earlier `0140e011` temporary RECOVERY trial reached the first UI frame and returned to LineageOS. These are results for the tested images, not a hardware run of this rebased source.
+
+Build privately with `python3 tools/build/tablet_build.py --emmc-default-candidate-sm-t805 PRIVATE_PLAN --out NEW_PRIVATE_DIRECTORY --run-id RUN`. Generate the plan with [make_tablet_bootstrap_plan.py](../tools/misc/make_tablet_bootstrap_plan.py) from independently verified p22 geometry, GPT GUIDs and LBA0 SHA-256. The loader checks both GPT copies before opening FAT32 and only boots an image matching the build-time pin. Its companion runtime belongs at `MantOS/kernel/a.img` or `b.img` on the dedicated volume, with the corresponding `.rec` from [make_tablet_slot_record.py](../tools/misc/make_tablet_slot_record.py). Neither image writes internal sectors. `--wifi FIRMWARE_DIR` and `--env PRIVATE_ENV` apply only to the runtime; keep private plans, firmware and network-enabled images out of Git. The read-only `--emmc-runtime-trial-sm-t805` build is for a separate authorized temporary RECOVERY test and returns to Android; it is not a default loader.
+
+In the running internal runtime, `kernel reload FILE [SHA256]` starts a checked image already accessible to MantOS, in RAM only, after USB DMA stops. It does not update the pinned cold-boot image. An invalid or missing pinned slot, or a warm re-entry after a detected failure, parks without a software reset; use the bootloader's hardware keys for RECOVERY or Download Mode. Do not assume a hung or parked device can always be recovered without a verified independent route. [#140](https://github.com/NeanderThaler/MantOS/issues/140) and [#141](https://github.com/NeanderThaler/MantOS/issues/141) remain open: persistent updates, runtime-health rollback and the remaining recovery and power gates are not delivered here. The one-time BOOT authorization was not standing permission to write it again.
+
 ## Rules
 
 - MantOS goes only into the **recovery** partition (10 MB). Never write the bootloader, `EFS` or the boot partition.
 - MantOS does not touch the internal storage.
-- On the microSD card it writes only the sectors of the log file and of the prepared kernel files.
+- On the microSD card, normal FAT32 filesystem writes are allowed; FAT16 and exFAT are read-only. Raw sector writes remain limited to the prepared log and kernel files, except for the explicitly confirmed whole-image `SYS_SD_FLASH` operation. That operation streams through a fixed buffer without reload staging, refuses sources on the target card and oversized images, and does not restart MantOS or write BOOT, RECOVERY or eMMC. It is available through the SDK and `msh` as `sd flash FILE SERIAL CAPACITY`. After any attempt that could have written sectors, `/sd` is unmounted and the old FAT volume is discarded; pre-write rejections leave an existing mount intact.
 - Keep the TWRP image that was in the recovery partition, and put it back after the tests.
 - Every image restarts the tablet itself or arms the watchdog, and follows the two rules below.
 
@@ -231,14 +256,14 @@ The Samsung log at `0x26000000` is no use: LineageOS overwrites it within a minu
 ## Debugging
 
 - **Live:** the screen shows the kernel's and programs' text while MantOS runs, and the [USB console](#usb-console) shows the whole log on the PC.
-- **Afterwards:** everything is also in the RAM console. `trial.py run` prints it and keeps a copy next to the image in `logs/`. `trial.py log` reads it again until the next restart of MantOS.
+- **Afterwards:** everything is also in the RAM console. `tools/trials/tablet/trial.py run` prints it and keeps a copy next to the image in `logs/`. `tools/trials/tablet/trial.py log` reads it again until the next restart of MantOS.
 - **Crashes:** a fault or panic of the kernel is written to both, stays on the screen for 10 seconds and restarts the tablet:
 
 ```text
 MANTOS crashed: data access failed at 0x200089f8, address 0xf0000000, status 0x5, thread 0
 ```
 
-The first address is the instruction. In WSL, `arm-linux-gnueabihf-addr2line -f -C -e target/tab/cargo/armv7a-none-eabi/release/mantos-tablet 0x200089f8` names its function. `python3 kernel/arm/tab/build.py --system --crash fault` (or `panic`) builds an image that crashes on purpose.
+The first address is the instruction. In WSL, `arm-linux-gnueabihf-addr2line -f -C -e target/tab/cargo/armv7a-none-eabi/release/mantos-tablet 0x200089f8` names its function. `python3 tools/build/tablet_build.py --system --crash fault` (or `panic`) builds an image that crashes on purpose.
 
 ## Running a test
 
@@ -252,11 +277,11 @@ make tab-system           # target/tab/tab-system.img
 ```
 
 ```powershell
-py kernel\arm\tab\trial.py run target\tab\tab-selftest.img --backup D:\Backup-TabS\partitions
-py kernel\arm\tab\trial.py restore D:\Backup-TabS\partitions\recovery-<hash>.img
+py tools\trials\tablet\trial.py run target\tab\tab-selftest.img --backup D:\Backup-TabS\partitions
+py tools\trials\tablet\trial.py restore D:\Backup-TabS\partitions\recovery-<hash>.img
 ```
 
-[trial.py](../kernel/arm/tab/trial.py) keeps what was in the recovery partition, writes the image, restarts into it, waits for LineageOS and prints MantOS's part of `/proc/last_kmsg`.
+[trial.py](../tools/trials/tablet/trial.py) keeps what was in the recovery partition, writes the image, restarts into it, waits for LineageOS and prints MantOS's part of `/proc/last_kmsg`.
 
 ### Download Mode recovery
 

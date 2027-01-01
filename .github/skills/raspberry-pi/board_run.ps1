@@ -111,7 +111,7 @@ try {
     $boot = Get-Value $before 'boot'
     "image $($image.Length) bytes, $digest"
 
-    $launcher = "$root\tools\pi_launch.py"
+    $launcher = "$root\tools\pi\pi_launch.py"
     $text = [IO.File]::ReadAllText($launcher)
     $text = $text -replace 'SYSTEM_BOOT = "[^"]*"', "SYSTEM_BOOT = `"$boot`"" `
         -replace 'SYSTEM_SIZE = \d+', "SYSTEM_SIZE = $($image.Length)" `
@@ -119,10 +119,10 @@ try {
     [IO.File]::WriteAllText($launcher, $text)
     $drive = $root.Substring(0, 1).ToLower()
     $linux = "/mnt/$drive" + $root.Substring(2).Replace('\', '/')
-    $tests = & wsl.exe bash -c "cd '$linux' && python3 -m unittest discover -s tools -p 'pi_*_test.py' 2>&1 | tail -1"
+    $tests = & wsl.exe bash -c "cd '$linux' && python3 -m unittest discover -s tools/pi -p 'pi_*_test.py' 2>&1 | tail -1"
     if ("$tests".Trim() -ne 'OK') { throw "the tests of the launcher fail: $tests" }
 
-    $tools = $launcher, "$root\tools\pi_trial.py", "$root\tools\pi_preflight.py"
+    $tools = $launcher, "$root\tools\pi\pi_trial.py", "$root\tools\pi\pi_preflight.py"
     $key = Open-Board
     try {
         Send-Tools $key ($tools + $image.FullName)

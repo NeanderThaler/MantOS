@@ -6,6 +6,9 @@ use core::ptr::addr_of_mut;
 
 use mantos_core::files::{FileSystem, RamFileSystem};
 use mantos_core::loader::{self, LoadError};
+#[cfg(mantos_tab_disk_programs)]
+#[allow(unexpected_cfgs)]
+use mantos_core::loader::DetailedLoadError;
 use mantos_core::memory_files::{PageAllocator, WithMemoryFiles};
 use mantos_core::net::stack::Stack;
 use mantos_core::program_memory;
@@ -46,7 +49,8 @@ impl PageAllocator for PiPages {
 
 pub type PiRoot = WithMount<WithMount<RamFileSystem<'static>>>;
 pub type PiFiles = WithMemoryFiles<PiRoot, PiPages>;
-/// The tablet has no disk to write to, so saved files stay in memory.
+/// On the tablet, root-level saves can fall back to memory when the card is
+/// read-only; files below `/sd` use the card's filesystem policy.
 static mut FILES: PiFiles = WithMemoryFiles::new(
     WithMount::new(WithMount::new(RamFileSystem::new(&[]), "sd"), "usb"),
     PiPages,
@@ -75,6 +79,15 @@ pub unsafe fn mount(files: RamFileSystem<'static>) {
 /// As for [`mount`].
 pub unsafe fn mount_card(files: &'static mut dyn FileSystem) {
     (*addr_of_mut!(FILES)).inner_mut().inner.mount(files);
+}
+
+/// Removes the `/sd` mount after a raw flash may have changed the card.
+///
+/// # Safety
+/// Interrupts must be disabled and the card lock held, so no filesystem user
+/// can be in the middle of an operation.
+pub unsafe fn unmount_card() {
+    (*addr_of_mut!(FILES)).inner_mut().inner.unmount();
 }
 
 /// Shows `/usb` in the list of `/` while there is a stick.
@@ -109,6 +122,16 @@ impl Target for Pi {
         match program {
             Some(program) => loader::load_bytes::<Self>(program).map_err(LoadError::code),
             None => loader::load_path::<Self>(path),
+        }
+    }
+
+    #[cfg(mantos_tab_disk_programs)]
+    #[allow(unexpected_cfgs)]
+    fn load_detailed(path: &str) -> Result<(Process, u64), DetailedLoadError> {
+        let program = Self::files(|files| files.inner().inner.inner.open(path).ok()).flatten();
+        match program {
+            Some(program) => loader::load_bytes::<Self>(program).map_err(Into::into),
+            None => loader::load_path_detailed::<Self>(path),
         }
     }
 
@@ -191,6 +214,13 @@ impl Target for Pi {
 
 pub fn current_process() -> Option<usize> {
     <Pi as Threads>::current_process()
+}
+
+/// Whether a process was loaded from the named program. The process table owns
+/// the name, so display routing does not need a second process registry.
+pub fn is_named(id: u32, name: &[u8]) -> bool {
+    let table = unsafe { &*core::ptr::addr_of!(TABLE) };
+    table.find(id).is_some_and(|index| table.get(index).name() == name)
 }
 
 pub fn current_id() -> u32 {
@@ -322,6 +352,71 @@ fn reload_kernel(path: u64, digest: u64) -> u64 {
     }
 }
 
+/// Selects the display owned by the calling program. The ST7789 remains the
+/// default, including for `status`, while `/bin/desktop` uses HDMI when enabled.
+fn dispatch_screen(number: u64, first: u64, second: u64, third: u64) -> u64 {
+    #[cfg(all(target_arch = "arm", feature = "hdmi"))]
+    if crate::hdmi::graphics_ready() && is_named(current_id(), b"desktop") {
+        if matches!(number, SYS_GFX_DRAW | SYS_GFX_IMAGE) {
+            crate::hdmi::before_draw(current_id());
+        }
+        return mantos_core::screen::dispatch::<Pi, crate::hdmi::Display>(
+            number, first, second, third,
+        );
+    }
+    #[cfg(all(target_arch = "arm", feature = "hdmi"))]
+    if number == SYS_GFX_MOUSE && !crate::hdmi::input_allowed(current_id()) {
+        return 0;
+    }
+    mantos_core::screen::dispatch::<Pi, screen::Display>(number, first, second, third)
+}
+
+/// Streams one raw image. Interrupts run during file I/O, hashing, writing,
+/// flushing and readback; only short card-lock transitions disable them.
+#[cfg(feature = "tab")]
+fn flash_sd(path: u64, confirmation: u64, output: u64) -> u64 {
+    use crate::tab::storage;
+    use mantos_core::sd_flash::FlashError;
+    use mantos_core::sd_flash_abi::{SdFlashConfirmation, SdFlashReport};
+
+    let mut name = [0; 512];
+    let Some(name) = copy_path::<Pi>(path, &mut name) else {
+        return FlashError::InvalidArgument.code() as u64;
+    };
+    let mut token = [0; 16];
+    if confirmation == 0 || !Pi::copy_from_user(confirmation, &mut token) {
+        return FlashError::InvalidArgument.code() as u64;
+    }
+    let Some(confirmation) = SdFlashConfirmation::from_bytes(&token) else {
+        return FlashError::InvalidArgument.code() as u64;
+    };
+    if confirmation.reserved != 0 {
+        return FlashError::InvalidArgument.code() as u64;
+    }
+    let mut report = SdFlashReport::empty();
+    if output == 0 || !Pi::copy_to_user(output, report.as_bytes()) {
+        return FlashError::InvalidArgument.code() as u64;
+    }
+
+    let saved = crate::interrupts::interrupt_save();
+    // Keep the source stable while streaming; timer interrupts still run.
+    crate::sched::hold();
+    crate::interrupts::enable_interrupts();
+    let result = storage::flash_image(name, confirmation, &mut report);
+    let code = match result {
+        Ok(()) => 0,
+        Err(error) => error.code(),
+    };
+    let copied = Pi::copy_to_user(output, report.as_bytes());
+    crate::sched::release();
+    let _ = crate::interrupts::interrupt_save();
+    crate::interrupts::interrupt_restore(saved);
+    if !copied {
+        return FlashError::InvalidArgument.code() as u64;
+    }
+    code as u64
+}
+
 /// Runs with interrupts disabled on the kernel stack of the process.
 #[no_mangle]
 extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -> u32 {
@@ -338,6 +433,8 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
         SYS_KERNEL_RELOAD => reload_kernel(first, second),
         #[cfg(feature = "tab")]
         SYS_KERNEL_INSTALL => install_kernel(first),
+        #[cfg(feature = "tab")]
+        SYS_SD_FLASH => flash_sd(first, second, third),
         #[cfg(feature = "tab")]
         SYS_WIFI_SCAN => crate::tab::wifi_control::scan(),
         #[cfg(feature = "tab")]
@@ -356,9 +453,7 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
                 u64::MAX
             }
         }
-        number => {
-            mantos_core::screen::dispatch::<Pi, screen::Display>(number, first, second, third)
-        }
+        number => dispatch_screen(number, first, second, third),
     };
     #[cfg(feature = "tab")]
     if matches!(u64::from(number), SYS_GFX_DRAW | SYS_GFX_IMAGE) {

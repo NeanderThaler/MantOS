@@ -31,6 +31,7 @@
 | `log -f` | Follow new kernel log text until Ctrl+C |
 | `kernel status` | Show active, fallback, candidate, and incoming kernel manifests |
 | `kernel install FILE` | Stage a kernel for one trial (PC and Galaxy Tab S; refused on Raspberry Pi) |
+| `sd flash FILE SERIAL CAPACITY` | Tablet only: stream a raw image to the confirmed microSD card, print SHA-256, flush and verify it; `SERIAL` accepts decimal or `0x` hexadecimal and `CAPACITY` is sectors. The old `/sd` mount is removed after any possible write; pre-write rejections leave an existing mount intact |
 | `settings [list [START]]` | List all [settings](../settings.md#change-settings), or those whose names begin with `START` |
 | `settings info NAME` | Explain a setting: value, allowed values, default and when it applies |
 | `settings get NAME` | Print only the value |
@@ -43,7 +44,7 @@ text, it prints `[... text lost ...]` once for that gap. `log -f` waits for more
 text and accepts Ctrl+C to return to the prompt. `restart` flushes the PC disk
 and resets through the keyboard controller, with a triple-fault fallback; on the
 Pi it lets the existing watchdog reset the board. An unlimited Pi run can be built explicitly with
-`build.py --system --seconds 0`; the usual board scripts retain their 60-second
+`tools/build/arm_build.py --system --seconds 0`; the usual board scripts retain their 60-second
 limit.
 
 Use `cp /bin/hello /tmp/hello` and then `/tmp/hello` to run a program from the memory filesystem. `/tmp` is lost at restart and is never written to the SD card. `rm` cannot delete directories.

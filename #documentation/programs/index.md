@@ -19,6 +19,8 @@ This section documents the source directories in [programs/](../../programs/). T
 | `parent` | Process creation, waiting, and error-handling test application | [Parent process test](parent.md) |
 | `worker` | Private-memory, filesystem, scheduling, and exit-status test process | [Worker process test](worker.md) |
 | `messages` | Named-service echo, crash checks, shared pages, and measurements | [Messages](messages.md) |
+| `audio-service` | Kernel-mediated user-space audio broker and mixer | [Audio broker](../syscalls.md#user-space-broker-increment) |
+| `audio-tone` | Generated low-volume PCM test tone | [Audio test tone](../syscalls.md#audio-test-tone) |
 | `testmodule` | Current/fallback service and deliberate crash, hang, end, and never-ready modes | [Test module](testmodule.md) |
 | `top` | Process list, termination, memory, and CPU monitor | [Process monitor](top.md) |
 | `status` | System status on a small display, for the Raspberry Pi and the PC | [Status display](status.md) |
@@ -26,6 +28,7 @@ This section documents the source directories in [programs/](../../programs/). T
 | `load` | Keeps the processor busy for a test | [Status display](status.md#load) |
 | `demo` | Standalone visual dynamic-memory and multitasking benchmark | [Memory Lab](demo.md) |
 | `webserver` | Static HTTP server process for the QEMU e1000 network path | [Webserver](webserver.md) |
+| `reverseproxy` | Local TLS 1.3 reverse proxy for the webserver | [Reverse proxy](reverseproxy.md) |
 | `fileserver` | Authenticated HTTP upload/download server | [Fileserver](fileserver.md) |
 | `telnetd` | Password-protected remote shell server for the QEMU e1000 network path | [Telnetd](telnetd.md) |
 | `passwd` | Set or change the system network password | [Passwd](passwd.md) |

@@ -63,6 +63,7 @@ enum Kind {
     Read,
     Write,
     Sync,
+    Sync16,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -127,6 +128,7 @@ impl<T: Transport> Operation<T> {
         cbw[13] = 0; // LUN 0 only.
         let cdb_length: usize = match kind {
             Kind::Inquiry | Kind::TestReady | Kind::Sense => 6,
+            Kind::Sync16 => 16,
             _ => 10,
         };
         cbw[14] = cdb_length as u8;
@@ -301,17 +303,20 @@ fn command(kind: Kind, lba: u64, length: usize) -> ([u8; 16], usize, Input) {
             command[7..9].copy_from_slice(&((length / 512) as u16).to_be_bytes());
             (length, Input::External)
         }
-        Kind::Write | Kind::Sync => {
-            command[0] = if kind == Kind::Write { 0x2a } else { 0x35 };
+        Kind::Write => {
+            command[0] = 0x2a;
             command[2..6].copy_from_slice(&(lba as u32).to_be_bytes());
             command[7..9].copy_from_slice(&((length / 512) as u16).to_be_bytes());
-            if kind == Kind::Sync {
-                command[2..6].fill(0);
-                command[7..9].fill(0);
-                (0, Input::External)
-            } else {
-                (length, Input::External)
-            }
+            (length, Input::External)
+        }
+        Kind::Sync => {
+            command[0] = 0x35;
+            (0, Input::External)
+        }
+        Kind::Sync16 => {
+            // SBC: whole LUN (LBA and count zero), wait for completion (IMMED=0).
+            command[0] = 0x91;
+            (0, Input::External)
         }
     };
     (command, expected, input)
@@ -328,6 +333,9 @@ pub struct Storage<T: Transport> {
     name: [u8; 28],
     name_len: usize,
     sectors: u64,
+    sync16_fallback: bool,
+    sync16_confirmed: bool,
+    direct_access: bool,
 }
 
 impl<T: Transport> Storage<T> {
@@ -344,11 +352,20 @@ impl<T: Transport> Storage<T> {
             name: [0; 28],
             name_len: 0,
             sectors: 0,
+            sync16_fallback: false,
+            sync16_confirmed: false,
+            direct_access: false,
         }
     }
 
     pub fn sector_count(&self) -> u64 {
         self.sectors
+    }
+
+    /// Allows one SBC CACHE(16) attempt if CACHE(10) is explicitly unsupported.
+    pub fn with_sync16_fallback(mut self) -> Self {
+        self.sync16_fallback = true;
+        self
     }
 
     pub fn busy(&self) -> bool {
@@ -372,6 +389,7 @@ impl<T: Transport> Storage<T> {
         let kind = match request {
             Request::Read => Kind::Read,
             Request::Write => Kind::Write,
+            Request::Sync if self.sync16_confirmed => Kind::Sync16,
             Request::Sync => Kind::Sync,
         };
         self.start_kind(kind, lba, buffer_len, Some(request))
@@ -433,8 +451,29 @@ impl<T: Transport> Storage<T> {
         }
         let mut operation = self.operation.take().ok_or(Error::Transfer)?;
         let result = operation.step(host, external, now_ms);
+        let original_kind = operation.kind;
         let done = match result {
-            Ok(Some(count)) => operation.advance(count),
+            Ok(Some(count)) => {
+                if operation.request == Some(Request::Sync) && operation.stage == Stage::StatusIn {
+                    if count == operation.csw.len() {
+                        let csw = &operation.csw;
+                        let signature_ok = csw[..4] == CSW_SIGNATURE.to_le_bytes();
+                        let tag_ok = csw[4..8] == operation.tag.to_le_bytes();
+                        let residue = u32::from_le_bytes(csw[8..12].try_into().unwrap());
+                        if csw[12] != 0 || !signature_ok || !tag_ok
+                            || residue as usize != operation.expected.saturating_sub(operation.actual)
+                        {
+                            host.log(format_args!(
+                                "storage sync: {:?} CSW status={} residue={residue} signature-ok={signature_ok} tag-ok={tag_ok}",
+                                operation.kind, csw[12]
+                            ));
+                        }
+                    } else {
+                        host.log(format_args!("storage sync: {:?} short CSW bytes={count}", operation.kind));
+                    }
+                }
+                operation.advance(count)
+            }
             Ok(None) => {
                 self.operation = Some(operation);
                 return Ok(Progress::Pending);
@@ -444,11 +483,17 @@ impl<T: Transport> Storage<T> {
         match done {
             Ok(true) => {}
             Ok(false) => {
+                if original_kind != Kind::Sense && operation.kind == Kind::Sense {
+                    self.next_tag = operation.tag.wrapping_add(1).max(1);
+                }
                 self.operation = Some(operation);
                 return Ok(Progress::Pending);
             }
             Err(Error::Stall) => {
                 let input = matches!(operation.stage, Stage::DataIn | Stage::StatusIn);
+                if operation.request == Some(Request::Sync) {
+                    host.log(format_args!("storage sync: stall kind={:?} stage={:?}", operation.kind, operation.stage));
+                }
                 if matches!(operation.stage, Stage::DataIn | Stage::DataOut) {
                     operation.actual = T::offset(&operation.run);
                     operation.data_stalled = true;
@@ -474,6 +519,10 @@ impl<T: Transport> Storage<T> {
         }
         if operation.request_failed {
             self.operation = None;
+            if operation.request == Some(Request::Sync) {
+                host.log(format_args!("storage sync: sense unavailable (ended at {:?}, reset-used={})",
+                    operation.kind, operation.recovery_used));
+            }
             if operation.request.is_some() {
                 return Ok(Progress::CommandFailed);
             }
@@ -484,6 +533,25 @@ impl<T: Transport> Storage<T> {
         if operation.kind == Kind::Sense {
             let origin = operation.sense_origin.unwrap_or(Kind::Sense);
             self.operation = None;
+            if operation.request == Some(Request::Sync) {
+                let codes = sense_codes(&operation.sense[..operation.actual]);
+                match codes {
+                    Some((response, key, asc, ascq)) => host.log(format_args!(
+                        "storage sync: REQUEST SENSE response={response:#04x} key={key:#04x} asc={asc:#04x} ascq={ascq:#04x}"
+                    )),
+                    None => host.log(format_args!("storage sync: incomplete or unknown REQUEST SENSE ({} bytes)", operation.actual)),
+                }
+                if self.sync16_fallback && self.direct_access && !self.sync16_confirmed
+                    && origin == Kind::Sync && !operation.recovery_used && !operation.status_retried
+                    && matches!(codes, Some((0x70 | 0x72, 0x05, 0x20, 0x00)))
+                {
+                    host.log(format_args!("storage sync: CACHE(10) unsupported; trying CACHE(16)"));
+                    self.start_kind(Kind::Sync16, 0, 0, Some(Request::Sync))?;
+                    // Sense and fallback share the original command's deadline.
+                    self.operation.as_mut().unwrap().started_ms = operation.started_ms;
+                    return Ok(Progress::Pending);
+                }
+            }
             if operation.actual < 4 {
                 self.init = 4;
                 log_reject(host, &format_args!("short REQUEST SENSE data"));
@@ -523,10 +591,18 @@ impl<T: Transport> Storage<T> {
             return Err(Error::Unsupported);
         }
         if operation.request.is_some() {
+            if operation.kind == Kind::Sync16 && !self.sync16_confirmed {
+                host.log(format_args!("storage sync: CACHE(16) completed"));
+                self.sync16_confirmed = true;
+            }
             return Ok(Progress::CommandDone);
         }
         match operation.kind {
             Kind::Inquiry => {
+                // PQ=0, PDT=0 and a complete standard INQUIRY response.
+                self.direct_access = operation.actual == operation.inquiry.len()
+                    && operation.inquiry[0] == 0 && operation.inquiry[3] & 0x0f == 2
+                    && operation.inquiry[4] >= 31;
                 let end = operation.inquiry[16..32]
                     .iter()
                     .position(|byte| *byte == 0)
@@ -718,8 +794,25 @@ fn log_reject<T: Transport>(host: &mut impl StorageHost<T>, arguments: &core::fm
     host.log(format_args!("storage rejected: {arguments}"));
 }
 
+/// Decode only fields actually returned and declared by the device. The VALID
+/// bit in fixed sense applies to its information field, not the sense codes.
+fn sense_codes(bytes: &[u8]) -> Option<(u8, u8, u8, u8)> {
+    let response = bytes.first()? & 0x7f;
+    match response {
+        0x70 | 0x71 if bytes.len() >= 14 && bytes[7] >= 6 => {
+            Some((response, bytes[2] & 0x0f, bytes[12], bytes[13]))
+        }
+        0x72 | 0x73 if bytes.len() >= 8 => {
+            Some((response, bytes[1] & 0x0f, bytes[2], bytes[3]))
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
 
     #[derive(Clone, Copy)]
@@ -746,6 +839,18 @@ mod tests {
         length: u32,
         data_sent: bool,
         reads: u32,
+        reject_sync: bool,
+        reject_sync16: bool,
+        sync10_count: usize,
+        sync16_count: usize,
+        peripheral: u8,
+        sense_asc: Option<u8>,
+        phase_error: bool,
+        sync_status_stalls: u8,
+        clears: u8,
+        sense_requests: u8,
+        sense_len: Option<usize>,
+        logs: std::vec::Vec<std::string::String>,
     }
 
     impl StorageHost<Pipe> for Device {
@@ -761,23 +866,53 @@ mod tests {
                 self.command = data[15];
                 self.data_sent = false;
                 self.reads += u32::from(self.command == 0x28);
+                if self.command == 0x35 {
+                    self.sync10_count += 1;
+                    assert_eq!(&data[8..15], &[0, 0, 0, 0, 0, 0, 10]);
+                    assert_eq!(&data[15..25], &[0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+                } else if self.command == 0x91 {
+                    self.sync16_count += 1;
+                    assert_eq!(&data[8..15], &[0, 0, 0, 0, 0, 0, 16]);
+                    assert_eq!(data[15], 0x91);
+                    assert_eq!(data[16..31], [0; 15]);
+                } else if self.command == 0x03 {
+                    self.sense_requests += 1;
+                }
                 return Ok(Some(data.len()));
             }
             if self.length != 0 && !self.data_sent {
                 self.data_sent = true;
                 data.fill(0);
-                if self.command == 0x25 {
+                if self.command == 0x12 {
+                    data[0] = self.peripheral;
+                    data[3] = 2;
+                    data[4] = 31;
+                } else if self.command == 0x25 {
                     data[3] = 99;
                     data[6] = 2;
+                } else if self.command == 0x03 {
+                    data[0] = 0xf0;
+                    data[2] = 5;
+                    data[7] = 10;
+                    data[12] = self.sense_asc.unwrap_or(0x20);
+                    return Ok(Some(self.sense_len.unwrap_or(data.len())));
                 }
                 return Ok(Some(data.len()));
             }
-            let failed = self.command == 0x28 && self.reads == 1;
+            if self.command == 0x35 && self.sync_status_stalls != 0 {
+                self.sync_status_stalls -= 1;
+                return Err(Error::Stall);
+            }
+            let failed = (self.command == 0x28 && self.reads == 1)
+                || (self.command == 0x35 && self.reject_sync)
+                || (self.command == 0x91 && self.reject_sync16);
             data[..4].copy_from_slice(&CSW_SIGNATURE.to_le_bytes());
             data[4..8].copy_from_slice(&self.tag);
-            let residue = if failed { self.length } else { 0 };
+            let residue = if failed { self.length } else if self.command == 0x03 {
+                self.length - self.sense_len.unwrap_or(18) as u32
+            } else { 0 };
             data[8..12].copy_from_slice(&residue.to_le_bytes());
-            data[12] = u8::from(failed);
+            data[12] = if self.phase_error && self.command == 0x35 { 2 } else { u8::from(failed) };
             Ok(Some(13))
         }
 
@@ -785,11 +920,13 @@ mod tests {
             Ok(())
         }
 
-        fn clear_halt(&mut self, _: &Pipe, _: bool) -> Result<(), Error> {
+        fn clear_halt(&mut self, _: &Pipe, input: bool) -> Result<(), Error> {
+            assert!(input);
+            self.clears += 1;
             Ok(())
         }
 
-        fn log(&mut self, _: core::fmt::Arguments) {}
+        fn log(&mut self, message: core::fmt::Arguments) { self.logs.push(std::format!("{message}")); }
     }
 
     fn until(
@@ -815,5 +952,93 @@ mod tests {
         assert_eq!(until(&mut storage, &mut device, &mut sector), Ok(Progress::CommandFailed));
         storage.start(Request::Read, 0, 512).unwrap();
         assert_eq!(until(&mut storage, &mut device, &mut sector), Ok(Progress::CommandDone));
+    }
+
+    #[test]
+    fn a_rejected_cache_sync_is_a_failed_command_and_leaves_storage_usable() {
+        let mut storage = Storage::new(Pipe, 0);
+        let mut device = Device { reject_sync: true, reads: 1, ..Device::default() };
+        assert_eq!(until(&mut storage, &mut device, &mut []), Ok(Progress::Initialized));
+        storage.start(Request::Sync, 0, 0).unwrap();
+        assert_eq!(until(&mut storage, &mut device, &mut []), Ok(Progress::CommandFailed));
+        assert_eq!(device.sense_requests, 1);
+        assert!(device.logs.iter().any(|line| line.contains("Sync CSW status=1 residue=0")));
+        assert!(device.logs.iter().any(|line| line.contains("key=0x05 asc=0x20 ascq=0x00")));
+        storage.start(Request::Read, 0, 512).unwrap();
+        assert_eq!(until(&mut storage, &mut device, &mut [0; 512]), Ok(Progress::CommandDone));
+    }
+
+    #[test]
+    fn sync_phase_error_does_not_send_sense_or_report_success() {
+        let mut storage = Storage::new(Pipe, 0);
+        let mut device = Device { phase_error: true, ..Device::default() };
+        assert_eq!(until(&mut storage, &mut device, &mut []), Ok(Progress::Initialized));
+        storage.start(Request::Sync, 0, 0).unwrap();
+        assert_eq!(until(&mut storage, &mut device, &mut []), Err(Error::Transfer));
+        assert_eq!(device.sense_requests, 0);
+        assert!(device.logs.iter().any(|line| line.contains("Sync CSW status=2")));
+    }
+
+    #[test]
+    fn short_sense_never_fills_missing_codes_with_zeroes() {
+        let mut storage = Storage::new(Pipe, 0);
+        let mut device = Device { reject_sync: true, sense_len: Some(13), ..Device::default() };
+        assert_eq!(until(&mut storage, &mut device, &mut []), Ok(Progress::Initialized));
+        storage.start(Request::Sync, 0, 0).unwrap();
+        assert_eq!(until(&mut storage, &mut device, &mut []), Ok(Progress::CommandFailed));
+        assert!(device.logs.iter().any(|line| line.contains("unknown REQUEST SENSE (13 bytes)")));
+        assert_eq!(sense_codes(&[0x72, 5, 0x24, 1, 0, 0, 0, 0]), Some((0x72, 5, 0x24, 1)));
+        assert_eq!(sense_codes(&[0x72, 5, 0x24, 1]), None);
+    }
+
+    #[test]
+    fn sync_status_stall_has_only_one_clear_and_retry() {
+        let mut storage = Storage::new(Pipe, 0);
+        let mut device = Device { sync_status_stalls: 2, ..Device::default() };
+        assert_eq!(until(&mut storage, &mut device, &mut []), Ok(Progress::Initialized));
+        storage.start(Request::Sync, 0, 0).unwrap();
+        assert_eq!(until(&mut storage, &mut device, &mut []), Err(Error::Stall));
+        assert_eq!((device.clears, device.sense_requests), (1, 0));
+        assert!(device.logs.iter().any(|line| line.contains("stall kind=Sync stage=StatusIn")));
+    }
+
+    #[test]
+    fn direct_access_uses_sync16_only_after_explicit_rejection_and_success() {
+        let mut storage = Storage::new(Pipe, 0).with_sync16_fallback();
+        let mut device = Device { reject_sync: true, ..Device::default() };
+        assert_eq!(until(&mut storage, &mut device, &mut []), Ok(Progress::Initialized));
+        for _ in 0..2 {
+            storage.start(Request::Sync, 0, 0).unwrap();
+            assert_eq!(until(&mut storage, &mut device, &mut []), Ok(Progress::CommandDone));
+        }
+        assert_eq!((device.sync10_count, device.sync16_count, device.sense_requests), (1, 2, 1));
+        device.reject_sync16 = true;
+        storage.start(Request::Sync, 0, 0).unwrap();
+        assert_eq!(until(&mut storage, &mut device, &mut []), Ok(Progress::CommandFailed));
+        assert_eq!((device.sync10_count, device.sync16_count), (1, 3));
+    }
+
+    #[test]
+    fn fallback_refuses_wrong_sense_device_transport_and_second_rejection() {
+        for (peripheral, asc, length, phase, stalls, attempts, result) in [
+            (5, 0x20, 18, false, 0, 0, Ok(Progress::CommandFailed)),
+            (0x20, 0x20, 18, false, 0, 0, Ok(Progress::CommandFailed)),
+            (0, 0x24, 18, false, 0, 0, Ok(Progress::CommandFailed)),
+            (0, 0x20, 13, false, 0, 0, Ok(Progress::CommandFailed)),
+            (0, 0x20, 18, true, 0, 0, Err(Error::Transfer)),
+            (0, 0x20, 18, false, 1, 0, Ok(Progress::CommandFailed)),
+            (0, 0x20, 18, false, 0, 1, Ok(Progress::CommandFailed)),
+        ] {
+            let mut storage = Storage::new(Pipe, 0).with_sync16_fallback();
+            let mut device = Device {
+                peripheral, sense_asc: Some(asc), sense_len: Some(length), phase_error: phase,
+                sync_status_stalls: stalls, reject_sync: true, reject_sync16: true, ..Device::default()
+            };
+            assert_eq!(until(&mut storage, &mut device, &mut []), Ok(Progress::Initialized));
+            storage.start(Request::Sync, 0, 0).unwrap();
+            assert_eq!(until(&mut storage, &mut device, &mut []), result);
+            assert_eq!(device.sync16_count, attempts);
+            assert!(!storage.sync16_confirmed);
+        }
     }
 }

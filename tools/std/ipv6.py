@@ -198,7 +198,7 @@ def arm(directory, binary):
     from dns_qemu_test import question_name, response
     system.PASSWORD = os.urandom(16).hex().encode()
     wire = Wire()
-    subprocess.run([sys.executable, 'kernel/arm/rust/build.py', '--system', '--serial-network',
+    subprocess.run([sys.executable, 'tools/build/arm_build.py', '--system', '--serial-network',
                     '--seconds', '0', '--dns', '.'.join(map(str, system.NEIGHBOR))],
                    cwd=ROOT, env=dict(os.environ, MANTOS_PASSWORD=system.PASSWORD.decode()), check=True)
     image = ROOT / 'kernel/arm/rust/target/kernel/armv6-none-eabi/mantos-system-serial.bin'

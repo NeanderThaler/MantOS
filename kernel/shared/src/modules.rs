@@ -7,15 +7,14 @@ use core::fmt::Write;
 #[cfg(not(test))]
 use core::ptr::addr_of_mut;
 
-use crate::files::FileSystem;
+use crate::files::{FileError, FileSystem};
 use crate::message_abi::{Error, ModuleInfo};
 use crate::messages;
 use crate::runtime::{self, Target};
 use crate::settings;
-use crate::yaml::{self, Value};
 
-pub const CONFIG: &str = "/MantOS/conf/modules.yml";
-pub const MAX_MODULES: usize = 8;
+use mantos_abi::config::parse_modules;
+pub use mantos_abi::config::{MAX_MODULES, MODULES as CONFIG};
 pub const MAX_IMAGE: usize = 256 * 1024;
 const PAGE: usize = 4096;
 /// A saved program is a chain of pages. A page starts with the address of the next one, or 0.
@@ -26,13 +25,14 @@ const SECOND: u64 = 100;
 const READY: u64 = 5 * SECOND;
 const WINDOW: u64 = 60 * SECOND;
 const MAX_FAILURES: u32 = 3;
+const RELOAD: u64 = 4;
 const OFF: u8 = 0;
 const STARTING: u8 = 1;
 const RUNNING: u8 = 2;
 const CURRENT: u8 = 1;
 const FALLBACK: u8 = 2;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Module {
     name: [u8; 32],
     state: u8,
@@ -120,18 +120,7 @@ fn locked<T: Target, R>(operation: impl FnOnce(&mut Manager) -> R) -> R {
 }
 
 fn name(text: &str) -> Option<[u8; 32]> {
-    let bytes = text.as_bytes();
-    if bytes.is_empty()
-        || bytes.len() > 31
-        || !bytes
-            .iter()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
-    {
-        return None;
-    }
-    let mut result = [0; 32];
-    result[..bytes.len()].copy_from_slice(bytes);
-    Some(result)
+    mantos_abi::config::module_name(text)
 }
 
 pub(crate) fn configured(name: &[u8; 32]) -> bool {
@@ -331,29 +320,30 @@ pub fn check(text: &str) -> Result<(), usize> {
 }
 
 fn parse(text: &str, manager: &mut Manager) -> Result<(), usize> {
-    let mut count = 0;
-    yaml::read(text, &mut |path, value| match (path, value) {
-        (["modules"], Value::Text("")) => true,
-        (["modules"], Value::Item(text)) => {
-            let Some(name) = name(text) else { return false };
-            if manager.slots[..count]
-                .iter()
-                .any(|module| module.name == name)
-                || count == MAX_MODULES
-            {
-                return false;
-            }
-            manager.slots[count] = Module {
-                name,
-                enabled: true,
-                ..Module::EMPTY
-            };
-            count += 1;
-            true
+    parse_modules(text, |index, name| {
+        manager.slots[index] = Module {
+            name,
+            enabled: true,
+            ..Module::EMPTY
+        };
+    })
+}
+
+fn parse_complete(text: &str, manager: &mut Manager) -> Result<(), usize> {
+    // List items have the same YAML path as their parent key.
+    let mut modules = 0;
+    for line in text.lines() {
+        let content = line.trim_start_matches(' ');
+        if line.len() == content.len()
+            && (content == "modules:" || content.starts_with("modules: "))
+        {
+            modules += 1;
         }
-        _ => false,
-    })?;
-    Ok(())
+    }
+    if modules != 1 {
+        return Err(mantos_abi::config::INCOMPLETE);
+    }
+    parse(text, manager)
 }
 
 /// Reads the configuration and caches every fallback before the disk can fail.
@@ -478,6 +468,103 @@ fn start_module<T: Target>(module: &mut Module) -> bool {
         failure::<T>(module, "cannot start module");
     }
     started
+}
+
+fn read_fallback_for_reload<T: Target>(module: &mut Module) -> Result<bool, ()> {
+    let mut storage = [0; 64];
+    let Some(path) = path("/MantOS/kernel/fallback/", module, &mut storage) else {
+        return Err(());
+    };
+    let mut probe = [0];
+    match T::files_with_interrupts(|files| files.read_range_result(path, 0, &mut probe)) {
+        Some(Ok(_)) => {}
+        Some(Err(crate::files::FileError::NotFound)) => return Ok(false),
+        _ => return Err(()),
+    }
+    if read_fallback::<T>(module, "/MantOS/kernel/fallback/") {
+        Ok(true)
+    } else {
+        Err(())
+    }
+}
+
+fn discard_new<T: Target>(modules: &[Module], old: &[Module; MAX_MODULES]) {
+    for module in modules {
+        if module.name[0] == 0 || old.iter().any(|old| old.name == module.name) {
+            continue;
+        }
+        end::<T>(module.pid);
+        end::<T>(module.candidate);
+        if module.fallback_first != 0 {
+            free_pages::<T>(module.fallback_first);
+        }
+    }
+}
+
+fn reload_text<T: Target>(manager: &mut Manager, text: &str) -> i64 {
+    let mut candidate = Manager::new();
+    if parse_complete(text, &mut candidate).is_err() {
+        return Error::InvalidArgument as i64;
+    }
+    let old = manager.slots;
+    let caller = T::current_id();
+    if caller != 0
+        && old.iter().any(|module| {
+            module.name[0] != 0
+                && !candidate.slots.iter().any(|new| new.name == module.name)
+                && (module.pid == caller || module.candidate == caller)
+        })
+    {
+        return Error::Busy as i64;
+    }
+    for module in &mut candidate.slots {
+        if module.name[0] == 0 || old.iter().any(|old| old.name == module.name) {
+            continue;
+        }
+        if read_fallback_for_reload::<T>(module).is_err() {
+            discard_new::<T>(&candidate.slots, &old);
+            return Error::NoMemory as i64;
+        }
+    }
+    let mut next = Manager::new();
+    for (index, module) in candidate.slots.iter().enumerate() {
+        if module.name[0] == 0 {
+            continue;
+        }
+        next.slots[index] = old
+            .iter()
+            .find(|old| old.name == module.name)
+            .copied()
+            .unwrap_or(*module);
+    }
+    let mut started = true;
+    for module in &mut next.slots {
+        if module.name[0] == 0 || old.iter().any(|old| old.name == module.name) {
+            continue;
+        }
+        if module.enabled && module.state == OFF && !start_module::<T>(module) {
+            started = false;
+            break;
+        }
+    }
+    if !started {
+        discard_new::<T>(&next.slots, &old);
+        return Error::NoMemory as i64;
+    }
+    // Publish first so a tick cannot restart a removed entry while it is ended.
+    manager.slots = next.slots;
+    manager.initialized = true;
+    for module in &old {
+        if module.name[0] == 0 || candidate.slots.iter().any(|new| new.name == module.name) {
+            continue;
+        }
+        end::<T>(module.pid);
+        end::<T>(module.candidate);
+        if module.fallback_first != 0 {
+            free_pages::<T>(module.fallback_first);
+        }
+    }
+    0
 }
 
 fn fail_active<T: Target>(module: &mut Module, reason: &str) {
@@ -667,9 +754,62 @@ pub fn status_call<T: Target>(operation: u64, address: u64) -> i64 {
     })
 }
 
-/// Syscall 82: start, stop, or replace a module.
+fn read_reload(
+    files: &mut dyn FileSystem,
+    path: &str,
+    bytes: &mut [u8],
+) -> Result<usize, FileError> {
+    let size = files.file_size_result(path)?;
+    let length = files.read_range_result(path, 0, bytes)?;
+    if length > bytes.len() {
+        return Err(FileError::BufferTooSmall);
+    }
+    if size.is_some_and(|size| size != length as u64) {
+        return Err(FileError::Io);
+    }
+    let mut extra = [0];
+    if files.read_range_result(path, length as u64, &mut extra)? != 0 {
+        return Err(FileError::Io);
+    }
+    Ok(length)
+}
+
+fn reload_call_with<T: Target>(read: impl FnOnce(&mut [u8]) -> Result<usize, FileError>) -> i64 {
+    let mut bytes = [0; 4096];
+    let length = match read(&mut bytes) {
+        Ok(length) if length <= bytes.len() => length,
+        _ => return Error::InvalidArgument as i64,
+    };
+    let Ok(text) = core::str::from_utf8(&bytes[..length]) else {
+        return Error::InvalidArgument as i64;
+    };
+    locked::<T, _>(|manager| reload_text::<T>(manager, text))
+}
+
+fn reload_call<T: Target>(path: &str) -> i64 {
+    reload_call_with::<T>(|bytes| {
+        T::files_with_interrupts(|files| read_reload(files, path, bytes))
+            .unwrap_or(Err(FileError::Io))
+    })
+}
+
+/// Syscall 82: start, stop, replace, or reload modules.
 #[inline(never)]
 pub fn control_call<T: Target>(operation: u64, name_address: u64, path_address: u64) -> i64 {
+    if operation == RELOAD {
+        if path_address == 0 {
+            return reload_call::<T>(CONFIG);
+        }
+        let mut path_storage = [0; 512];
+        let Some(path) = crate::syscall::copy_path::<T>(path_address, &mut path_storage) else {
+            return -1;
+        };
+        let path = if path.is_empty() { CONFIG } else { path };
+        if path != CONFIG {
+            return Error::InvalidArgument as i64;
+        }
+        return reload_call::<T>(path);
+    }
     let mut name_storage = [0; 512];
     let Some(text) = crate::syscall::copy_path::<T>(name_address, &mut name_storage) else {
         return -1;
@@ -842,6 +982,56 @@ mod tests {
         control_call::<Machine>(operation, 0, 512)
     }
 
+    fn reload(text: &str) -> i64 {
+        manager(|manager| reload_text::<Machine>(manager, text))
+    }
+
+    const LEGACY_RELOAD_TEXT: &[u8] = b"modules:\n";
+
+    // Keep legacy reads usable so the test detects any fallback to them.
+    struct ReloadFiles {
+        error: FileError,
+    }
+
+    impl FileSystem for ReloadFiles {
+        fn list(&mut self, _: &str, _: &mut dyn FnMut(&[u8], bool)) -> bool {
+            false
+        }
+
+        fn read(&mut self, _: &str, output: &mut [u8]) -> Option<usize> {
+            output[..LEGACY_RELOAD_TEXT.len()].copy_from_slice(LEGACY_RELOAD_TEXT);
+            Some(LEGACY_RELOAD_TEXT.len())
+        }
+
+        fn read_range(&mut self, path: &str, offset: u64, output: &mut [u8]) -> Option<usize> {
+            if offset == 0 {
+                self.read(path, output)
+            } else {
+                Some(0)
+            }
+        }
+
+        fn read_range_result(&mut self, _: &str, _: u64, _: &mut [u8]) -> Result<usize, FileError> {
+            Err(self.error)
+        }
+
+        fn file_size_result(&mut self, _: &str) -> Result<Option<u64>, FileError> {
+            Ok(Some(LEGACY_RELOAD_TEXT.len() as u64))
+        }
+
+        fn write(&mut self, _: &str, _: &[u8]) -> bool {
+            false
+        }
+
+        fn is_file(&mut self, _: &str) -> bool {
+            true
+        }
+
+        fn is_directory(&mut self, _: &str) -> bool {
+            false
+        }
+    }
+
     fn poll() {
         set_current_id(0);
         tick::<Machine>();
@@ -959,6 +1149,12 @@ mod tests {
         let mut parsed = Manager::new();
         assert_eq!(parse("modules:\n  - test-module\n", &mut parsed), Ok(()));
         assert_eq!(parsed.slots[0].name, name("test-module").unwrap());
+        let mut multiple = Manager::new();
+        assert_eq!(
+            parse_complete("modules:\n  - a-module\n  - b-module\n", &mut multiple),
+            Ok(())
+        );
+        assert_eq!(multiple.slots[1].name, name("b-module").unwrap());
         assert!(parse("modules:\n  - BAD\n", &mut parsed).is_err());
         configure(false);
         let pid = start_ready();
@@ -1160,6 +1356,215 @@ mod tests {
         assert_eq!(status(pid, 2), Error::NameTaken as i64);
         set_current_id(0);
         assert_eq!(control(2, ""), 0);
+        assert_eq!(process_count(), 0);
+    }
+
+    #[test]
+    fn reload_rejects_alternate_path_without_changes() {
+        configure(false);
+        let pid = start_ready();
+        manager(|manager| manager.slots[0].name = name("old-module").unwrap());
+        set_current_id(0);
+        let before = manager(|manager| (manager.slots, manager.initialized));
+        let blocks = block_count();
+        // The test filesystem is case-insensitive, so the old code would read this path.
+        assert_eq!(
+            control(RELOAD, "/MantOS/conf/MODULES.YML"),
+            Error::InvalidArgument as i64
+        );
+        assert_eq!(
+            manager(|manager| (manager.slots, manager.initialized)),
+            before
+        );
+        assert!(runtime::is_running::<Machine>(pid));
+        assert_eq!(process_count(), 1);
+        assert_eq!(block_count(), blocks);
+    }
+
+    #[test]
+    fn invalid_reload_is_atomic() {
+        configure(true);
+        let pid = start_ready();
+        let before = manager(|manager| (manager.slots, manager.initialized));
+        for text in [
+            "",
+            "# no configuration\n",
+            "modules: test-module\n",
+            "modules:\n  - test-module\n  - BAD\n",
+            "modules:\n  - test-module\n  - test-module\n",
+            "modules:\nmodules:\n",
+            "modules:\n  - test-module\nother: value\n",
+            "modules:\n  - a\n  - b\n  - c\n  - d\n  - e\n  - f\n  - g\n  - h\n  - i\n",
+        ] {
+            assert_eq!(reload(text), Error::InvalidArgument as i64, "{text}");
+            assert_eq!(
+                manager(|manager| (manager.slots, manager.initialized)),
+                before
+            );
+            assert_eq!(process_count(), 1);
+            assert!(runtime::is_running::<Machine>(pid));
+        }
+    }
+
+    #[test]
+    fn reload_missing_file_is_atomic() {
+        configure(true);
+        let pid = start_ready();
+        let before = manager(|manager| (manager.slots, manager.initialized));
+        let blocks = block_count();
+        set_module_files(false);
+        set_current_id(0);
+        assert_eq!(control(RELOAD, CONFIG), Error::InvalidArgument as i64);
+        assert_eq!(
+            manager(|manager| (manager.slots, manager.initialized)),
+            before
+        );
+        assert!(runtime::is_running::<Machine>(pid));
+        assert_eq!(process_count(), 1);
+        assert_eq!(block_count(), blocks);
+        set_module_files(true);
+    }
+
+    #[test]
+    fn reload_detailed_read_errors_are_atomic() {
+        for error in [FileError::NotFound, FileError::Io] {
+            configure(true);
+            let pid = start_ready();
+            let before = manager(|manager| (manager.slots, manager.initialized));
+            let blocks = block_count();
+            set_current_id(0);
+            let result = reload_call_with::<Machine>(|bytes| {
+                let mut files = ReloadFiles { error };
+                let result = read_reload(&mut files, CONFIG, bytes);
+                assert_eq!(result, Err(error));
+                result
+            });
+            assert_eq!(result, Error::InvalidArgument as i64);
+            assert_eq!(
+                manager(|manager| (manager.slots, manager.initialized)),
+                before
+            );
+            assert!(runtime::is_running::<Machine>(pid));
+            assert_eq!(process_count(), 1);
+            assert_eq!(block_count(), blocks);
+        }
+    }
+
+    #[test]
+    fn reload_fallback_failure_is_atomic() {
+        configure(false);
+        let pid = start_ready();
+        manager(|manager| manager.slots[0].name = name("old-module").unwrap());
+        let before = manager(|manager| (manager.slots, manager.initialized));
+        let blocks = block_count();
+        set_current_id(0);
+        set_available(1);
+        assert_eq!(
+            reload("modules:\n  - test-module\n"),
+            Error::NoMemory as i64
+        );
+        assert_eq!(
+            manager(|manager| (manager.slots, manager.initialized)),
+            before
+        );
+        assert_eq!(block_count(), blocks);
+        assert!(runtime::is_running::<Machine>(pid));
+        set_available(usize::MAX);
+    }
+
+    #[test]
+    fn reload_start_failure_is_atomic() {
+        configure(false);
+        let pid = start_ready();
+        manager(|manager| manager.slots[0].name = name("old-module").unwrap());
+        let before = manager(|manager| (manager.slots, manager.initialized));
+        let blocks = block_count();
+        set_current_id(0);
+        set_startable(true);
+        assert_eq!(
+            reload("modules:\n  - test-module\n  - other-module\n"),
+            Error::NoMemory as i64
+        );
+        assert_eq!(
+            manager(|manager| (manager.slots, manager.initialized)),
+            before
+        );
+        assert_eq!(block_count(), blocks);
+        assert!(runtime::is_running::<Machine>(pid));
+        assert_eq!(process_count(), 1);
+    }
+
+    #[test]
+    fn reload_preserves_unchanged_module() {
+        configure(true);
+        let pid = start_ready();
+        let before = manager(|manager| (manager.slots, manager.initialized));
+        let deadline = manager(|manager| manager.slots[0].deadline);
+        set_available(0);
+        assert_eq!(control(RELOAD, CONFIG), 0);
+        assert_eq!(control_call::<Machine>(RELOAD, 0, 0), 0);
+        assert_eq!(
+            manager(|manager| (manager.slots, manager.initialized)),
+            before
+        );
+        assert_eq!(manager(|manager| manager.slots[0].pid), pid);
+        assert_eq!(manager(|manager| manager.slots[0].deadline), deadline);
+        assert!(runtime::is_running::<Machine>(pid));
+        set_available(usize::MAX);
+    }
+
+    #[test]
+    fn reload_reconciles_added_and_removed_modules() {
+        configure(false);
+        let _old = start_ready();
+        set_current_id(0);
+        assert_eq!(reload("modules:\n"), 0);
+        assert_eq!(process_count(), 0);
+        assert!(manager(|manager| manager
+            .slots
+            .iter()
+            .all(|module| module.name[0] == 0)));
+        assert_eq!(reload("modules:\n  - test-module\n"), 0);
+        let pid = manager(|manager| manager.slots[0].pid);
+        assert_ne!(pid, 0);
+        assert_eq!(process_count(), 1);
+        assert_eq!(
+            manager(|manager| manager.slots[0].name),
+            name("test-module").unwrap()
+        );
+    }
+
+    #[test]
+    fn module_cannot_reload_itself_out() {
+        configure(true);
+        let pid = start_ready();
+        let before = manager(|manager| manager.slots);
+        set_current_id(pid);
+        assert_eq!(reload("modules:\n"), Error::Busy as i64);
+        assert_eq!(manager(|manager| manager.slots), before);
+        assert!(runtime::is_running::<Machine>(pid));
+        assert_eq!(process_count(), 1);
+        set_current_id(0);
+        assert_eq!(reload("modules:\n"), 0);
+        assert_eq!(process_count(), 0);
+    }
+
+    #[test]
+    fn module_cannot_reload_its_candidate_out() {
+        configure(false);
+        let old = start_ready();
+        assert_eq!(control(3, "/bin/good"), 0);
+        let candidate = manager(|manager| manager.slots[0].candidate);
+        assert_ne!(candidate, 0);
+        set_current_id(candidate);
+        let before = manager(|manager| manager.slots);
+        assert_eq!(reload("modules:\n"), Error::Busy as i64);
+        assert_eq!(manager(|manager| manager.slots), before);
+        assert!(runtime::is_running::<Machine>(old));
+        assert!(runtime::is_running::<Machine>(candidate));
+        assert_eq!(process_count(), 2);
+        set_current_id(0);
+        assert_eq!(reload("modules:\n"), 0);
         assert_eq!(process_count(), 0);
     }
 

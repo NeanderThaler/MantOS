@@ -1,5 +1,5 @@
 //! Smooth icons for screens with two pixels per program pixel, stored as
-//! coverage by tools/make_desktop_assets.py.
+//! coverage by tools/misc/make_desktop_assets.py.
 
 use crate::canvas::{Canvas, Color, Surface, INK};
 

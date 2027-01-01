@@ -1,7 +1,7 @@
 //! The tablet as a serial port on its micro-USB connector: the log of the RAM
 //! console goes to the PC, and what the PC types goes to a shell of its own in a
 //! terminal. A thread of the kernel does both and polls the controller, so
-//! nothing else depends on USB. `kernel/arm/tab/usb_console.py` is the PC side.
+//! nothing else depends on USB. `tools/trials/tablet/usb_console.py` is the PC side.
 
 use core::fmt::Write;
 use core::ptr::addr_of_mut;

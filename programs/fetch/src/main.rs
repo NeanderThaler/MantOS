@@ -1,24 +1,12 @@
-#![no_std]
-#![cfg_attr(not(test), no_main)]
+use mantos_sdk::fetch as http;
+use std::io::{self, Write};
+use std::time::{Duration, Instant};
 
-#[cfg(any(test, not(target_os = "none")))]
-extern crate std;
-#[cfg(all(not(test), not(target_os = "none")))]
-fn main() {}
+mantos_sdk::mantos_https_random_backend!();
 
-extern crate alloc;
-use alloc::{format, string::String};
-use mantos_sdk as sdk;
-use sdk::http::Error;
+const LIMIT: usize = http::DEFAULT_LIMIT;
 
-const LIMIT: usize = 16 * 1024 * 1024;
-
-fn argument(index: usize, buffer: &mut [u8]) -> Option<&str> {
-    let length = sdk::argument(index, buffer)?;
-    core::str::from_utf8(buffer.get(..length)?).ok()
-}
-
-fn print_bytes(bytes: &[u8]) {
+fn print_bytes(bytes: &[u8]) -> io::Result<()> {
     let text: String = String::from_utf8_lossy(bytes)
         .chars()
         .map(|character| {
@@ -30,11 +18,13 @@ fn print_bytes(bytes: &[u8]) {
             }
         })
         .collect();
-    sdk::write_str(&text);
+    let mut output = io::stdout();
+    output.write_all(text.as_bytes())?;
+    output.flush()
 }
 
-fn print_status(response: &sdk::http::Response) {
-    sdk::write_str(&format!("fetch: {} {}\n", response.status, response.reason));
+fn print_status(response: &http::Response) {
+    println!("fetch: {} {}", response.status, response.reason);
 }
 
 fn print_progress(received: usize, expected: Option<u64>) {
@@ -49,67 +39,64 @@ fn print_progress(received: usize, expected: Option<u64>) {
         }
         None => format!("\rfetch: {} bytes", received),
     };
-    sdk::write_str(&text);
+    let _ = io::stdout().write_all(text.as_bytes());
 }
 
-fn print_summary(received: usize, started: u64) {
-    let elapsed = sdk::ticks().wrapping_sub(started);
-    let rate = if elapsed == 0 {
-        0
-    } else {
-        received as u64 * 100 / elapsed / 1024
-    };
+fn print_summary(received: usize, started: Instant) {
+    let elapsed = started.elapsed();
+    let hundredths = elapsed.as_millis() / 10;
+    let milliseconds = elapsed.as_millis().max(1);
+    let rate = (received as u128 * 1000 / milliseconds / 1024) as u64;
     let text = format!(
         "\rfetch: {} bytes in {}.{:02} seconds, {} KB/s\n",
         received,
-        elapsed / 100,
-        elapsed % 100,
+        hundredths / 100,
+        hundredths % 100,
         rate,
     );
-    sdk::write_str(&text);
+    let _ = io::stdout().write_all(text.as_bytes());
 }
 
-fn fail(error: Error) -> u64 {
-    if let Some(address) = error.address {
-        sdk::write_str(&format!("fetch: https is not supported: {address}\n"));
+fn fail(error: http::Error) -> u64 {
+    if let Some(detail) = error.detail {
+        eprintln!("fetch: {}: {}", error.message, detail);
     } else {
-        sdk::write_str(&format!("fetch: {}\n", error.message));
+        eprintln!("fetch: {}", error.message);
     }
     1
 }
 
-#[no_mangle]
-pub extern "C" fn app_main() -> u64 {
-    let count = usize::try_from(sdk::argument_count()).unwrap_or(0);
-    let mut option = [0u8; 3];
-    let ipv6 = count > 0 && argument(0, &mut option) == Some("-6");
+fn run() -> u64 {
+    let args = match std::env::args_os()
+        .skip(1)
+        .map(|argument| argument.into_string())
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(args) => args,
+        Err(_) => {
+            eprintln!("fetch: invalid argument");
+            return 1;
+        }
+    };
+    let count = args.len();
+    let ipv6 = args.first().is_some_and(|argument| argument == "-6");
     let first = usize::from(ipv6);
     if count != first + 1 && count != first + 2 {
-        sdk::write_str("usage: fetch [-6] URL [FILE]\n");
+        eprintln!("usage: fetch [-6] URL [FILE]");
         return 1;
     }
-    let mut url_buffer = [0u8; 512];
-    let Some(url) = argument(first, &mut url_buffer) else {
-        sdk::write_str("fetch: invalid URL\n");
-        return 1;
-    };
-    let mut file_buffer = [0u8; 512];
+    let url = &args[first];
     let to_file = count == first + 2;
     let file = if to_file {
-        let Some(file) = argument(first + 1, &mut file_buffer) else {
-            sdk::write_str("fetch: invalid file name\n");
-            return 1;
-        };
-        file
+        args[first + 1].as_str()
     } else {
         ""
     };
-    let started = sdk::ticks();
+    let started = Instant::now();
     let mut last_progress = started;
-    let result = sdk::http::get_with_family(url, LIMIT, ipv6, |received, expected| {
-        let now = sdk::ticks();
-        if to_file && now - last_progress >= 100 {
-            last_progress = now;
+    let result = http::get_with_family(url, LIMIT, ipv6, |received, expected| {
+        if to_file && last_progress.elapsed() >= Duration::from_secs(1) {
+            last_progress = Instant::now();
             print_progress(received, expected);
         }
     });
@@ -119,19 +106,31 @@ pub extern "C" fn app_main() -> u64 {
     };
     if response.status != 200 {
         if !to_file {
-            print_bytes(&body);
+            if let Err(error) = print_bytes(&body) {
+                eprintln!("fetch: could not write output: {error}");
+                return 1;
+            }
         }
         print_status(&response);
         return 1;
     }
     if !to_file {
-        print_bytes(&body);
-    } else {
-        if !sdk::write_file(file, &body) {
-            sdk::write_str("fetch: could not write file\n");
+        if let Err(error) = print_bytes(&body) {
+            eprintln!("fetch: could not write output: {error}");
             return 1;
         }
+    } else if let Err(error) = std::fs::write(file, &body) {
+        eprintln!("fetch: could not write file: {error}");
+        return 1;
+    } else {
         print_summary(body.len(), started);
     }
     0
+}
+
+fn main() {
+    let status = run();
+    if status != 0 {
+        std::process::exit(status as i32);
+    }
 }

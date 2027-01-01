@@ -66,6 +66,8 @@ def main() -> None:
     )
     x86_arch = library / "vendor/unwinding-0.2.10/src/unwinder/arch/x86_64.rs"
     text = x86_arch.read_text()
+    # Cleanup during unwinding can change FP control state.  Keep the upstream
+    # save/restore instructions so the landing pad gets the original values.
     for instruction in (
         "            stmxcsr [rsp + 0x88]\n",
         "            fnstcw [rsp + 0x90]\n",
@@ -74,8 +76,6 @@ def main() -> None:
     ):
         if text.count(instruction) != 1:
             raise RuntimeError(f"{x86_arch}: missing instruction {instruction!r}")
-        text = text.replace(instruction, "", 1)
-    x86_arch.write_text(text)
 
     manifest = library / "unwind/Cargo.toml"
     replace_once(

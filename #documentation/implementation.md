@@ -10,7 +10,7 @@ This page describes the features and commands in the current source. The
 | --- | --- | --- | --- |
 | Boot | 64-bit Rust kernel after the 32-bit pre-kernel | ARM Rust kernel as firmware, started once from Linux | The same ARM kernel in the recovery partition |
 | Processes | Shared scheduler and private page tables | The same, with the ARM MMU | As on the Pi |
-| Files | FAT32 reads and writes on the boot disk; a USB stick at `/usb`, read-only unless `usb.write` is `on` | Files of the kernel image; one writable FAT32 USB stick at `/usb` | Files of the kernel image; the microSD card read-only at `/sd` (FAT32, FAT16, exFAT) |
+| Files | FAT32 boot disk and writable FAT32 USB volumes under `/usb` | Files of the kernel image; one writable FAT32 USB stick at `/usb` | Files of the kernel image; the microSD card at `/sd` (FAT32 read/write; FAT16 and exFAT read-only) |
 | Files in memory | `/tmp`, empty after a restart | The same | `/tmp`; also files saved elsewhere in the image, until a restart |
 | Storage drivers | ATA/IDE PIO; USB/SATA BIOS boot with a RAM disk snapshot; USB mass storage | USB mass storage; the SD card only in separate log images | microSD controller |
 | Network | e1000 or Realtek; ARP, IPv4, TCP, UDP, DHCP, and DNS settings | USB Ethernet (a serial link in QEMU) with the same shared stack | Wi-Fi with WPA2-PSK and the same shared stack; needs the chip's firmware |
@@ -78,10 +78,10 @@ cargo test --target x86_64-unknown-linux-gnu
 
 A host C toolchain is needed for crates that link hosted tests. The hosted entry
 shims are not used by the freestanding `x86_64-unknown-none` release build.
-The existing shared and x64 host-test commands use a per-command Cargo workspace
-wrapper to deny Rust warnings only in `mantos-core` and `mantos64`; dependencies,
-programs, normal developer builds, and other configurations keep their usual
-warning behavior.
+The existing shared, x64, and ARM host-test commands use a per-command Cargo
+workspace wrapper to deny Rust warnings only in `mantos-core`, `mantos64`, and
+`mantos-arm-smoke`; dependencies, programs, firmware and image builds, normal
+developer builds, and other configurations keep their usual warning behavior.
 
 From the repository root, run the complete host-side suite with:
 
@@ -99,7 +99,7 @@ runs the same script.
 
 ## Emulated CI tests
 
-`make copystuff` now calls `tools/make_disk.py` instead of mounting a disk. The
+`make copystuff` now calls `tools/misc/make_disk.py` instead of mounting a disk. The
 script creates a 64 MiB raw image with an MBR and one FAT32 partition at sector
 2048, then installs the boot stages, kernel set, programs, settings, web files,
 and wallpapers with mtools. It builds missing prerequisites with the existing
@@ -119,9 +119,10 @@ of the small display.
 
 - **Storage:** the ATA/IDE driver is only tested in QEMU, not on a real PC.
   The Pi mounts one FAT32 USB partition at `/usb`; a physical stick is not
-  tested on the board. The PC reads a stick at `/usb` by default and allows
-  writes with `usb.write: on`; its write path was tried in QEMU only. The tablet
-  writes on its card only into files prepared for the log and for kernels.
+  tested on the board. PC USB writes require a device that accepts cache
+  synchronization and are verified in QEMU only. The tablet supports normal
+  FAT32 filesystem writes on its card; raw sector writes remain limited to
+  files prepared for the log and for kernels.
 - **Memory:** the Rust allocators use the E820 map, the device tree or, on the
   tablet, a fixed map, and reserve kernel and device ranges.
 - **CPU state:** stage 2 of the PC enables A20; the pre-kernel relies on it. The

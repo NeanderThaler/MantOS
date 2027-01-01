@@ -75,7 +75,7 @@ The Pi cannot save files, so the settings and the key are part of the image. Mak
 ```sh
 ssh-keygen -t ed25519 -N '' -f tunnel_key
 MANTOS_PASSWORD=... MANTOS_TUNNEL=tunnel.yml MANTOS_TUNNEL_KEY=tunnel_key \
-  python3 kernel/arm/rust/build.py --system
+  python3 tools/build/arm_build.py --system
 ```
 
 Add the line of `tunnel_key.pub` to the server as in step 4. Keep the key and the image out of the repository. The image starts `tunnel` by itself.

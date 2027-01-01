@@ -4,22 +4,17 @@
 #[cfg(all(not(test), target_os = "none"))]
 use mantos_core::files::FileSystem;
 use mantos_core::kernel_state as state;
-#[cfg(any(test, target_os = "none"))]
 use mantos_core::sha256::Sha256;
 
 /// The image is loaded here, and it and its BSS stay below the boot stack.
 const LOAD_ADDRESS: u64 = 0x10_0000;
 const LIMIT: u64 = 0x2e_0000 - LOAD_ADDRESS;
 /// The end of a whole kernel image.
-#[cfg(any(test, target_os = "none"))]
 const END_MARK: &[u8; 8] = b"MNTOSEND";
 /// The jump and the linker-provided end offset at the start of an image.
-#[cfg(any(test, target_os = "none"))]
 const IMAGE_HEADER: usize = 16;
-#[cfg(any(test, target_os = "none"))]
 const END_OFFSET: usize = 8;
 /// `_start` jumps over the end offset. Older images have no such header.
-#[cfg(any(test, target_os = "none"))]
 const HEADER_JUMP: &[u8; 5] = b"\xe9\x0b\0\0\0";
 const PAGE: usize = 4096;
 /// The pages of the largest image, listed in one further page.
@@ -27,13 +22,10 @@ const PAGES: usize = LIMIT as usize / PAGE;
 const _: () = assert!(PAGES * 8 <= PAGE);
 
 pub const UNREADABLE: i64 = -1;
-#[cfg(any(test, target_os = "none"))]
 pub const WRONG_DIGEST: i64 = -2;
-#[cfg(any(test, target_os = "none"))]
 pub const NOT_A_KERNEL: i64 = -3;
 
 /// Looks at an image piece by piece: its size, its end and its SHA-256.
-#[cfg(any(test, target_os = "none"))]
 pub struct Check {
     hash: Sha256,
     length: u64,
@@ -42,8 +34,11 @@ pub struct Check {
     header_bytes: usize,
 }
 
-#[cfg(any(test, target_os = "none"))]
 impl Check {
+    pub(crate) fn valid_length(length: u64) -> bool {
+        (24..=LIMIT).contains(&length)
+    }
+
     pub fn new() -> Self {
         Self {
             hash: Sha256::new(),
@@ -72,6 +67,7 @@ impl Check {
         if digest.is_some_and(|digest| self.hash.finish() != *digest) {
             return Err(WRONG_DIGEST);
         }
+
         if self.length > LIMIT || &self.end != END_MARK {
             return Err(NOT_A_KERNEL);
         }
@@ -86,6 +82,14 @@ impl Check {
             }
         }
         Ok(())
+    }
+
+    /// Persistent USB updates accept only the current PC image format.
+    pub fn finish_current(self, digest: &[u8; 32]) -> Result<(), i64> {
+        if !self.header.starts_with(HEADER_JUMP) {
+            return Err(NOT_A_KERNEL);
+        }
+        self.finish(Some(digest))
     }
 }
 
