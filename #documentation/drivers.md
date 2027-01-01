@@ -42,6 +42,8 @@ The Rust kernel shell and user-mode `msh` both update the VGA hardware cursor as
 
 ## USB on the PC (xHCI)
 
+Before the first `K>` prompt, the PC prints a warning if no USB boot keyboard was configured and no PS/2 keyboard answered the detection probe. The warning does not stop startup or remote access.
+
 The driver lists what is plugged in, reads boot keyboards and mice, and reads one storage device. It runs when the system starts, or when `usb` is typed in the kernel shell, once per start. It takes the controller away from the BIOS: what the BIOS showed as PS/2 devices stops, and only what the driver set up works afterwards, so keyboards and mice behind a hub stop working. A PS/2 keyboard keeps working. `settings set usb.driver off` ([settings](settings.md)) leaves the controller to the BIOS.
 
 It finds the controller by its PCI class, asks the BIOS to release it, moves the ports of Intel 7 and 8 series boards from the EHCI controllers to it, resets it, and prints vendor, product, class and speed of each device at a root port. Keyboards and mice are set to the boot protocol; their reports are read at every timer tick, decoded by the shared [hid.rs](../kernel/shared/src/hid.rs) and put into the same queues as PS/2 input. A fourth byte of a mouse report is taken as the wheel. Devices behind hubs and EHCI controllers are not read, keyboard LEDs stay off, and a device plugged in later is not seen. Everything is polled; its memory comes from the page allocator, and its registers are mapped uncached into the direct map.

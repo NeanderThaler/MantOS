@@ -1579,6 +1579,11 @@ fn open() -> Result<Controller, &'static str> {
 static mut CONTROLLER: Option<Controller> = None;
 static mut ADAPTER: adapter::Adapter = adapter::Adapter::new();
 static READY: AtomicBool = AtomicBool::new(false);
+static KEYBOARD_CONFIGURED: AtomicBool = AtomicBool::new(false);
+
+pub fn keyboard_configured() -> bool {
+    KEYBOARD_CONFIGURED.load(Ordering::Relaxed)
+}
 
 /// Halts the controller, if it was started. It would go on using memory.
 #[cfg(all(not(test), target_os = "none"))]
@@ -1827,6 +1832,10 @@ fn take_over() -> Result<[Option<(u32, u8)>; MAX_SLOTS], &'static str> {
     for index in 0..MAX_INPUTS {
         controller.arm(index);
     }
+    KEYBOARD_CONFIGURED.store(
+        controller.inputs.iter().flatten().any(|input| input.keyboard.is_some()),
+        Ordering::Relaxed,
+    );
     let disks = core::array::from_fn(|index| {
         controller.disks[index].as_ref().map(|disk| (disk.port, disk.interface))
     });

@@ -32,6 +32,10 @@
 - Use an isolated temporary source copy for full builds when generated artifacts must be preserved.
 - `runDebug` uses QEMU `-s -S`; successful command expansion is not proof that GDB or QEMU runtime testing works.
 
+## Learnings
+
+- For local MantOS images intended to run on the owner's hardware (including PC USB boot sticks and Raspberry Pi images), use `MANTOS_PASSWORD` from the main checkout's `.env` by default. Verify that the resulting image includes `/MantOS/conf/password.yml` with a salted PBKDF2-SHA256 hash; without it, Telnet does not start. If the variable is missing or invalid, report it rather than silently omitting the password. Never print or commit the password or publish images containing its hash; use separate disposable credentials for CI and public images.
+
 ## Documentation
 
 - Start the dynamic-only [viewer](../%23documentation/viewer/) with `py ".\#documentation\viewer\docs_service.py" --port 8766`. It serves Markdown on demand and bundles Mermaid locally.

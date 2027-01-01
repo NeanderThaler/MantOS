@@ -439,6 +439,39 @@ def boot(disk, directory, scenario, timeout, artifact_dir=None, machine="pc",
             process.wait(timeout=5)
 
 
+def check_keyboard_warning(disk, directory, timeout):
+    disk = shutil.copyfile(disk, directory / "keyboard.img")
+    settings = directory / "usb.yml"
+    settings.write_text("driver: on\n", encoding="ascii")
+    sets = DiskSets(disk)
+    sets.mkdir("/MantOS/conf")
+    sets.copy_in(settings, "/MantOS/conf/usb.yml")
+    warning = b"WARNING: No keyboard detected."
+    cases = (
+        ("ps2", "pc", [], False),
+        ("none", "pc,i8042=off", [], True),
+        ("usb", "pc,i8042=off", ["-device", "qemu-xhci,id=xhci",
+                                 "-device", "usb-kbd,bus=xhci.0"], False),
+    )
+    for name, machine, devices, expected in cases:
+        serial = directory / f"keyboard-{name}.serial"
+        command = ["qemu-system-x86_64", "-machine", f"{machine},accel=tcg",
+                   "-m", "128M", "-display", "none", "-monitor", "none", "-net", "none",
+                   "-serial", f"file:{serial}", "-drive", f"file={disk},format=raw,if=ide",
+                   "-snapshot", *devices]
+        with subprocess.Popen(command, cwd=ROOT) as process:
+            try:
+                data = wait_for_serial(serial, process, lambda value: b"K> " in value,
+                                       f"the first prompt with keyboard={name}", timeout)
+                before_prompt = data.partition(b"K> ")[0]
+                if before_prompt.count(warning) != int(expected):
+                    raise RuntimeError(f"unexpected keyboard warning with keyboard={name}: {data!r}")
+                print(f"PASS keyboard={name}: first prompt warning {'shown' if expected else 'absent'}")
+            finally:
+                process.terminate()
+                process.wait(timeout=5)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--disk", type=Path, required=True)
@@ -453,6 +486,8 @@ def main():
     parser.add_argument("--memory", choices=("47M", "64M", "128M", "3G"), default="128M")
     parser.add_argument("--timeout", type=float, default=120)
     parser.add_argument("--artifacts", type=Path)
+    parser.add_argument("--keyboard-warning", action="store_true",
+                        help="only check the first prompt with PS/2, USB and no keyboard")
     args = parser.parse_args()
     scenarios = args.scenario or ["current", "damaged", "reserved-stack", "missing", "large",
                                   "cluster1", "cluster8", "cluster64", "fragmented",
@@ -460,6 +495,10 @@ def main():
                                   "update-damaged", "update-no-current", "update-install", *A20_WAYS]
     with tempfile.TemporaryDirectory(prefix="pc-boot-qemu-", dir=ROOT / "target") as temporary:
         directory = Path(temporary)
+        if args.keyboard_warning:
+            check_keyboard_warning(prepare(args.disk, args.kernel, directory, "current"),
+                                   directory, args.timeout)
+            return 0
         for scenario in scenarios:
             disk = prepare(args.disk, args.kernel, directory, scenario)
             boot(disk, directory, scenario, args.timeout, args.artifacts,
@@ -469,6 +508,7 @@ def main():
                      args.machine, args.disk_mode, args.memory, recovery=True)
         if not args.scenario:
             disk = prepare(args.disk, args.kernel, directory, "current")
+            check_keyboard_warning(disk, directory, args.timeout)
             for machine, disk_mode in (("q35", "sata"), ("pc", "usb"), ("q35", "usb")):
                 boot(disk, directory, "current", args.timeout, args.artifacts,
                      machine, disk_mode, args.memory)
