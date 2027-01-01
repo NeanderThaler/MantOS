@@ -61,6 +61,7 @@ SECTIONS = {
     },
     "Programs/Network services": {
         "programs/webserver": "Webserver",
+        "programs/reverseproxy": "Reverse proxy",
         "programs/telnetd": "Telnetd",
         "programs/passwd": "Passwd",
         "programs/fileserver": "File server",
