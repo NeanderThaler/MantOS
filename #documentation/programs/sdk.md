@@ -117,7 +117,7 @@ values.push(42);
 let text: String = format!("value={}", values[0]);
 ```
 
-The feature defines the global allocator and the panic handler; programs without it do not link the heap. An alloc-enabled program must not define another panic handler. The PC uses stable Rust's prebuilt `alloc`. The Pi build uses `-Zbuild-std=core,alloc` for programs that enable the feature; `kernel/arm/rust/build.py` does this only for `worker`.
+The feature defines the global allocator and the panic handler; programs without it do not link the heap. An alloc-enabled program must not define another panic handler. The PC uses stable Rust's prebuilt `alloc`. The Pi build uses `-Zbuild-std=core,alloc` for programs that enable the feature; `tools/build/arm_build.py` does this only for `worker`.
 
 Small requests use 16, 32, 64, 128, 256, 512, 1024, and 2048-byte classes. Each class gets free lists and four-page runs. Larger requests map whole pages directly and are unmapped when freed. Alignments through 2048 bytes select a suitable class; larger alignments use an over-mapped page range. `realloc` stays in place when the class or existing mapping is large enough; a large piece that shrinks to less than half gives pages back. Fresh kernel pages are zeroed; small allocations are explicitly zeroed by `alloc_zeroed`.
 
@@ -146,4 +146,4 @@ Run its unit tests from the SDK directory with `python3 -m unittest discover -s 
 
 Applications declare `mantos-sdk = { path = "../sdk" }` in their Cargo manifests. The root Makefile provides `msh_image`, `worker_image`, `hello_image`, `parent_image`, `desktop_image`, `webserver_image`, `telnetd_image`, and `mrustc_image` targets and installs the resulting programs into `/bin`. See the [executables and user-program ABI plan](../executables.md) for the complete format and startup contract.
 
-**Raspberry Pi:** `make arm-selftest` builds `hello`, `parent` and `worker` from the same sources for ARMv6. [build.py](../../kernel/arm/rust/build.py) passes the target, linker script and compiler options. The [ARM README](../../kernel/arm/rust/README.md#kernel-self-test-threads-and-programs) lists what works there.
+**Raspberry Pi:** `make arm-selftest` builds `hello`, `parent` and `worker` from the same sources for ARMv6. [build.py](../../tools/build/arm_build.py) passes the target, linker script and compiler options. The [ARM README](../../kernel/arm/rust/README.md#kernel-self-test-threads-and-programs) lists what works there.

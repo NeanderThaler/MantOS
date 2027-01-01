@@ -185,91 +185,95 @@ CFLAGS = -g -Os -ffreestanding -Wall -funsigned-char -Wextra -fno-exceptions -m3
 # First rule is run by default
 boot_stage1: boot/stage1/boot_stage1.bin boot/stage1/stage1_loader.bin
 	cat boot/stage1/boot_stage1.bin > boot_stage1.bin
-	python3 tools/check_boot_sizes.py boot_stage1.bin boot/stage1/stage1_loader.bin
+	python3 tools/checks/pc/check_boot_sizes.py boot_stage1.bin boot/stage1/stage1_loader.bin
 
 boot_stage2: boot/stage2/boot_stage2.bin
 	cat $^ > boot_stage2.sys
-	python3 tools/check_boot_sizes.py boot/stage2/boot_stage2.bin
+	python3 tools/checks/pc/check_boot_sizes.py boot/stage2/boot_stage2.bin
 
 bootkernel: boot/stage2/bootkernel.bin kernel.bin
 	cat $^ > kernel.sys
-	python3 tools/check_boot_sizes.py boot/stage2/bootkernel.bin kernel.bin kernel.sys
+	python3 tools/checks/pc/check_boot_sizes.py boot/stage2/bootkernel.bin kernel.bin kernel.sys
 
 .PHONY: kernel64_image
 kernel64_image: $(KERNEL64_SYS)
 
 .PHONY: pc-stack-report
 pc-stack-report: $(KERNEL64_ENTRY)
-	python3 tools/pc_stack_report.py
+	python3 tools/qemu/pc_stack_report.py
 
-.PHONY: arm-build arm-check arm-ethernet arm-ethernet-check arm-native-log arm-native-log-check arm-ethernet-log-check arm-display arm-display-check arm-selftest arm-selftest-check arm-system arm-system-check
+.PHONY: arm-build arm-check arm-ethernet arm-ethernet-check arm-native-log arm-native-log-check arm-ethernet-log-check arm-display arm-display-check arm-selftest arm-selftest-check arm-system arm-system-check arm-desktop
 arm-build:
-	python3 kernel/arm/rust/build.py
+	python3 tools/build/arm_build.py
 
 # Read-only probe by default; WRITE=1 builds the image that appends one record.
 arm-native-log:
-	python3 kernel/arm/rust/build.py --native-log $(if $(filter 1,$(WRITE)),--write) --run-id "$(RUN_ID)" \
+	python3 tools/build/arm_build.py --native-log $(if $(filter 1,$(WRITE)),--write) --run-id "$(RUN_ID)" \
 	  --log-lba "$(LOG_LBA)" --log-slots "$(LOG_SLOTS)" --marker-run-id "$(MARKER_RUN_ID)"
 
 QEMU_ARM ?= qemu-system-arm
 arm-native-log-check:
-	python3 kernel/arm/check_native_log.py --qemu "$(QEMU_ARM)" $(if $(DTB),--dtb "$(DTB)")
+	python3 tools/checks/arm/check_native_log.py --qemu "$(QEMU_ARM)" $(if $(DTB),--dtb "$(DTB)")
 
 # Galaxy Tab S: test images for the first start, and their check in an emulator.
 tab-probe:
-	python3 kernel/arm/tab/build.py
+	python3 tools/build/tablet_build.py
 
 tab-probe-check:
-	cd kernel/arm/tab && python3 check_probe.py
+	python3 tools/checks/tablet/check_probe.py
 
 # The ARM kernel's self-test for the tablet.
 tab-selftest:
-	python3 kernel/arm/tab/build.py --selftest
+	python3 tools/build/tablet_build.py --selftest
 
 # The tablet with the status program on its screen.
 tab-system:
-	python3 kernel/arm/tab/build.py --system
+	python3 tools/build/tablet_build.py --system
 
 arm-ethernet-log-check:
-	python3 kernel/arm/check_ethernet_log.py --qemu "$(QEMU_ARM)" $(if $(DTB),--dtb "$(DTB)")
+	python3 tools/checks/arm/check_ethernet_log.py --qemu "$(QEMU_ARM)" $(if $(DTB),--dtb "$(DTB)")
 
 arm-check:
 	$(MAKE) -C kernel/arm check-reference
-	python3 kernel/arm/rust/build.py --check
-	python3 -m unittest discover -s tools -p 'pi_*_test.py'
+	python3 tools/build/arm_build.py --check
+	python3 -m unittest discover -s tools/pi -p 'pi_*_test.py'
 
 arm-display:
-	python3 kernel/arm/rust/build.py --display
+	python3 tools/build/arm_build.py --display
 
 arm-display-check:
-	python3 kernel/arm/rust/build.py --display --check
+	python3 tools/build/arm_build.py --display --check
 
 arm-selftest:
-	python3 kernel/arm/rust/build.py --selftest
+	python3 tools/build/arm_build.py --selftest
 
 arm-selftest-check:
-	python3 kernel/arm/check_selftest.py --qemu "$(QEMU_ARM)" $(if $(DTB),--dtb "$(DTB)")
+	python3 tools/checks/arm/check_selftest.py --qemu "$(QEMU_ARM)" $(if $(DTB),--dtb "$(DTB)")
 
 # MantOS with the status program on the ST7789 display.
 arm-system:
-	python3 kernel/arm/rust/build.py --system
+	python3 tools/build/arm_build.py --system
+
+# MantOS with the desktop on HDMI. The default arm-system image is unchanged.
+arm-desktop:
+	python3 tools/build/arm_build.py --desktop
 
 arm-system-check:
-	python3 kernel/arm/check_system.py --qemu "$(QEMU_ARM)" $(if $(DTB),--dtb "$(DTB)") $(if $(PICTURES),--pictures "$(PICTURES)")
+	python3 tools/checks/arm/check_system.py --qemu "$(QEMU_ARM)" $(if $(DTB),--dtb "$(DTB)") $(if $(PICTURES),--pictures "$(PICTURES)")
 
 arm-ethernet:
-	python3 kernel/arm/rust/build.py --ethernet --local-ip "$(LOCAL_IP)" --peer-ip "$(PEER_IP)" --peer-mac "$(PEER_MAC)" --run-id "$(RUN_ID)"
+	python3 tools/build/arm_build.py --ethernet --local-ip "$(LOCAL_IP)" --peer-ip "$(PEER_IP)" --peer-mac "$(PEER_MAC)" --run-id "$(RUN_ID)"
 
 arm-ethernet-check:
 	cargo test --manifest-path kernel/shared/Cargo.toml --locked
 	cargo +nightly-2026-12-01 test --manifest-path kernel/arm/rust/Cargo.toml --locked --bin mantos-ethernet
-	python3 kernel/arm/rust/build.py --ethernet --check
+	python3 tools/build/arm_build.py --ethernet --check
 
 # The disk is copied first; it must contain current programs.
 QEMU_DISK ?= mantoshdd.img
 .PHONY: qemu-regression
 qemu-regression: kernel64_image
-	python3 tools/qemu_regression.py --disk "$(QEMU_DISK)" --kernel $(KERNEL64_BIN)
+	python3 tools/qemu/qemu_regression.py --disk "$(QEMU_DISK)" --kernel $(KERNEL64_BIN)
 
 $(KERNEL64_ENTRY): $(KERNEL64_DIR)/src/arch/x86_64/entry.asm
 	nasm -f elf64 $< -o $@
@@ -612,7 +616,7 @@ PC_DISK_INPUTS := $(shell python3 -c 'import glob,json; m=json.load(open("$(PC_D
 
 .PHONY: copystuff
 copystuff: boot_stage1 boot_stage2 bootkernel kernel64_image $(PC_DISK_PROGRAM_TARGETS) $(PC_DISK_INPUTS)
-	@if [ -f mantoshdd.img ]; then python3 tools/make_disk.py --update --output mantoshdd.img --kernel $(KERNEL64_BIN) --version $$(git rev-parse --short HEAD 2>/dev/null || echo 1); else python3 tools/make_disk.py --output mantoshdd.img --kernel $(KERNEL64_BIN) --version $$(git rev-parse --short HEAD 2>/dev/null || echo 1); fi
+	@if [ -f mantoshdd.img ]; then python3 tools/misc/make_disk.py --update --output mantoshdd.img --kernel $(KERNEL64_BIN) --version $$(git rev-parse --short HEAD 2>/dev/null || echo 1); else python3 tools/misc/make_disk.py --output mantoshdd.img --kernel $(KERNEL64_BIN) --version $$(git rev-parse --short HEAD 2>/dev/null || echo 1); fi
 
 # Keep one ELF as the source of both the debug symbols and the raw boot image.
 kernel.bin: kernel.elf
@@ -630,12 +634,12 @@ QEMU_NETWORK = -netdev $(QEMU_USER_NET),hostfwd=tcp:127.0.0.1:8080-:80,hostfwd=t
 
 .PHONY: qemu-ipv6-check
 qemu-ipv6-check: boot_stage1 boot_stage2 bootkernel copystuff
-	python3 tools/ipv6_user_qemu_test.py --network "$(QEMU_USER_NET)"
+	python3 tools/qemu/ipv6_user_qemu_test.py --network "$(QEMU_USER_NET)"
 	python3 tools/std/ipv6.py --disk mantoshdd.img
 
 .PHONY: qemu-reverseproxy-check
 qemu-reverseproxy-check: boot_stage1 boot_stage2 bootkernel copystuff
-	python3 tools/reverseproxy_qemu.py --disk mantoshdd.img --kernel kernel/x64/kernel64.bin --mcopy mcopy
+	python3 tools/qemu/reverseproxy_qemu.py --disk mantoshdd.img --kernel kernel/x64/kernel64.bin --mcopy mcopy
 
 runMant: boot_stage1 boot_stage2 bootkernel copystuff
 	qemu-system-x86_64 -hda mantoshdd.img -serial file:serial.log $(QEMU_NETWORK)

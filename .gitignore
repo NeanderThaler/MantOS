@@ -7,7 +7,7 @@ mantoshdd.img
 *.bin
 *.sys
 target/
-# Local QCA9377 firmware is fetched and verified by tools/qca9377_firmware.py.
+# Local QCA9377 firmware is fetched and verified by tools/build/qca9377_firmware.py.
 target/qca9377-firmware/
 kernel/arm/build/
 __pycache__/

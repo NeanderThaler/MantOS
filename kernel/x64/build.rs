@@ -1,7 +1,7 @@
 //! Cargo does not see the object which .cargo/config.toml hands to the linker.
 //!
 //! `MANTOS_QCA_FIRMWARE` names a folder with `firmware.bin` and `board.bin` for
-//! the QCA9377 Wi-Fi stick. Fetch them locally with `tools/qca9377_firmware.py`;
+//! the QCA9377 Wi-Fi stick. Fetch them locally with `tools/build/qca9377_firmware.py`;
 //! see `#documentation/qca9377-firmware.md`. Without them, the kernel cannot
 //! upload the QCA firmware.
 

@@ -38,7 +38,7 @@ BOOT = """qemu-system-x86_64: terminating on signal 15 from pid 65596 (python3)
 PASS current: boot: current current
 K>
 Traceback (most recent call last):
-  File "tools/pc_boot_qemu_test.py", line 271, in wait_for_serial
+  File "tools/qemu/pc_boot_qemu_test.py", line 271, in wait_for_serial
     raise TimeoutError(f"timeout waiting for {description}")
 TimeoutError: timeout waiting for the large boot
 """

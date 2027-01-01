@@ -41,7 +41,7 @@ Read the files that the task names, and how a similar thing was done before (`gi
   ```
 
   It must end with `ALL OK`. If it ends with warnings, report each `WARN`; the CI must then pass before the change counts as tested. The [checks skill](../skills/mantos-checks/SKILL.md) explains it. Do not change the check to make it pass.
-- `py ".\#documentation\validate_docs.py"` must pass, and `py tools\check_syscall_abi.py` too if you changed system calls.
+- `py ".\#documentation\validate_docs.py"` must pass, and `py tools\checks/pc\check_syscall_abi.py` too if you changed system calls.
 
 ## Working on this PC
 
@@ -54,7 +54,7 @@ Read the files that the task names, and how a similar thing was done before (`gi
 
 ## A new program or system call
 
-A program appears in many places: `Makefile` (variables, target with `--locked`, `copystuff`, `clean`), `tools/run_tests.sh`, `kernel/arm/rust/build.py`, `kernel/arm/rust/src/system.rs`, a page in `#documentation/programs`, its index and the list in `#documentation/viewer/docs_service.py`. A system call: `kernel/shared/src/syscall.rs`, the SDK, `#documentation/syscalls.md` and `SYSCALL_COUNT` in `tools/check_syscall_abi.py`. Take only the numbers that the task gives you.
+A program appears in many places: `Makefile` (variables, target with `--locked`, `copystuff`, `clean`), `tools/run_tests.sh`, `tools/build/arm_build.py`, `kernel/arm/rust/src/system.rs`, a page in `#documentation/programs`, its index and the list in `#documentation/viewer/docs_service.py`. A system call: `kernel/shared/src/syscall.rs`, the SDK, `#documentation/syscalls.md` and `SYSCALL_COUNT` in `tools/checks/pc/check_syscall_abi.py`. Take only the numbers that the task gives you.
 
 ## Report
 

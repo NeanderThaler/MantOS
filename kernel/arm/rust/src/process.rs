@@ -216,6 +216,13 @@ pub fn current_process() -> Option<usize> {
     <Pi as Threads>::current_process()
 }
 
+/// Whether a process was loaded from the named program. The process table owns
+/// the name, so display routing does not need a second process registry.
+pub fn is_named(id: u32, name: &[u8]) -> bool {
+    let table = unsafe { &*core::ptr::addr_of!(TABLE) };
+    table.find(id).is_some_and(|index| table.get(index).name() == name)
+}
+
 pub fn current_id() -> u32 {
     <Pi as Threads>::current_id()
 }
@@ -345,6 +352,25 @@ fn reload_kernel(path: u64, digest: u64) -> u64 {
     }
 }
 
+/// Selects the display owned by the calling program. The ST7789 remains the
+/// default, including for `status`, while `/bin/desktop` uses HDMI when enabled.
+fn dispatch_screen(number: u64, first: u64, second: u64, third: u64) -> u64 {
+    #[cfg(all(target_arch = "arm", feature = "hdmi"))]
+    if crate::hdmi::graphics_ready() && is_named(current_id(), b"desktop") {
+        if matches!(number, SYS_GFX_DRAW | SYS_GFX_IMAGE) {
+            crate::hdmi::before_draw(current_id());
+        }
+        return mantos_core::screen::dispatch::<Pi, crate::hdmi::Display>(
+            number, first, second, third,
+        );
+    }
+    #[cfg(all(target_arch = "arm", feature = "hdmi"))]
+    if number == SYS_GFX_MOUSE && !crate::hdmi::input_allowed(current_id()) {
+        return 0;
+    }
+    mantos_core::screen::dispatch::<Pi, screen::Display>(number, first, second, third)
+}
+
 /// Streams one raw image. Interrupts run during file I/O, hashing, writing,
 /// flushing and readback; only short card-lock transitions disable them.
 #[cfg(feature = "tab")]
@@ -427,9 +453,7 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
                 u64::MAX
             }
         }
-        number => {
-            mantos_core::screen::dispatch::<Pi, screen::Display>(number, first, second, third)
-        }
+        number => dispatch_screen(number, first, second, third),
     };
     #[cfg(feature = "tab")]
     if matches!(u64::from(number), SYS_GFX_DRAW | SYS_GFX_IMAGE) {

@@ -16,8 +16,13 @@ Every command below builds locally. It does not stage a file or reboot the Pi. A
 | `mantos-ethernet-log.bin` | Ethernet diagnostic with up to ten SD log records | `make arm-ethernet-log-check` |
 | `mantos-selftest.bin` | Threads, memory protection and the PC test programs | `make arm-selftest-check` |
 | `mantos-system.bin` | Status display, web server, telnet shell and other programs | `make arm-system-check` |
+| `mantos-desktop.bin` | Desktop and File Explorer on HDMI; ST7789 remains available to other programs | `make arm-desktop` (build check) |
 
-The binary names come from [Cargo.toml](Cargo.toml). [build.py](build.py) selects the entry point, features, output directory and image size limit. The root [Makefile](../../../Makefile) exposes the commands.
+The desktop variant is separate from `mantos-system`: `make arm-desktop` runs
+`python3 tools/build/arm_build.py --desktop`. Its physical-HDMI runtime check is
+not part of the existing QEMU status test.
+
+The binary names come from [Cargo.toml](Cargo.toml). [build.py](../../../tools/build/arm_build.py) selects the entry point, features, output directory and image size limit. The root [Makefile](../../../Makefile) exposes the commands.
 
 ## Prerequisites
 
@@ -58,6 +63,12 @@ The firmware enters at physical address `0x8000` in ARM state. Both linker scrip
 - [dwc.rs](src/dwc.rs), [usb.rs](src/usb.rs), [discovery.rs](src/discovery.rs), [enumerate.rs](src/enumerate.rs) and [smsc95xx.rs](src/smsc95xx.rs): USB and Ethernet.
 - [interrupts.rs](src/interrupts.rs), [sched.rs](src/sched.rs), [memory.rs](src/memory.rs), [memory_map.rs](src/memory_map.rs), [process.rs](src/process.rs), [network.rs](src/network.rs), [screen.rs](src/screen.rs) and [hdmi.rs](src/hdmi.rs): kernel runtime and target devices. The system image alone enables the HDMI feature; the hardware-independent text cells and tests are in `kernel/shared/src/hdmi_text.rs`, and the shared kernel log is in `kernel/shared/src/text_log.rs`.
 - [cpu.rs](src/cpu.rs) and [platform](src/platform/mod.rs): [processor and board code](#processor-and-board-code).
+
+The `hdmi` feature enables the HDMI console in `mantos-system`. The separate
+`hdmi-desktop` feature also selects a native-resolution 32-bit RGB canvas for
+`/bin/desktop`; other programs retain their ST7789 graphics context. The desktop
+image embeds the desktop applications and wallpaper, and reports Wi-Fi as
+unavailable when no wireless driver is present.
 
 The assembly preserves the firmware arguments, sets the stack, clears BSS and calls Rust. The device-tree pointer arrives in `r0`. The MMU and data cache are off at entry. Do not remove the ARMv6 write-buffer drain before peripheral changes.
 
@@ -140,7 +151,7 @@ The image resets and initializes the 240×240 panel, draws the test picture, rea
 
 Use the common report table above: steady means pass, and one to four groups mean initialization, drawing, panel status or pixels.
 
-To verify a later approved run from Linux, [pi_panel.py](../../../tools/pi_panel.py) fills the panel, reads it back and can show the last picture without writing pixels. [check_display.py](../check_display.py) saves the pixels predicted by the emulator.
+To verify a later approved run from Linux, [pi_panel.py](../../../tools/pi/pi_panel.py) fills the panel, reads it back and can show the last picture without writing pixels. [check_display.py](../check_display.py) saves the pixels predicted by the emulator.
 
 ## Ethernet diagnostics
 
@@ -162,7 +173,7 @@ make arm-ethernet LOCAL_IP=192.0.2.1 PEER_IP=192.0.2.2 PEER_MAC=02:00:00:00:00:0
 The output is `target/ethernet/armv6-none-eabi/mantos-ethernet.bin`, with its own `network.bin`. The example uses documentation addresses and is not a board authorization. Build the logged variant directly with the log layout from the board page:
 
 ```sh
-python3 kernel/arm/rust/build.py --ethernet --sd-log --local-ip 192.0.2.1 --peer-ip 192.0.2.2 --peer-mac 02:00:00:00:00:02 --run-id 16909060 --log-lba <first_lba> --log-slots <slots> --marker-run-id <marker_run_id>
+python3 tools/build/arm_build.py --ethernet --sd-log --local-ip 192.0.2.1 --peer-ip 192.0.2.2 --peer-mac 02:00:00:00:00:02 --run-id 16909060 --log-lba <first_lba> --log-slots <slots> --marker-run-id <marker_run_id>
 ```
 
 This produces `mantos-ethernet-log.bin` in the logged-Ethernet output directory.
@@ -178,7 +189,7 @@ The logged image opens the verified log before USB and requires ten free slots. 
 ```sh
 make arm-selftest
 make arm-selftest-check
-python3 kernel/arm/check_selftest.py --show
+python3 tools/checks/arm/check_selftest.py --show
 ```
 
 The check covers timer speed, preemption, registers, sleep, wake-ups, thread reuse, memory protection and programs. QEMU does not model caches, so a missing cache operation needs a board check. The board result is in [Kernel self-test](../../../%23documentation/raspberry-pi.md#kernel-self-test-2026-12-22-passed). Use the common report table above for the eight stages.
@@ -194,13 +205,13 @@ The environment variable `MANTOS_PASSWORD` sets the [system password](../../../%
 ```sh
 make arm-system
 make arm-system-check
-python3 kernel/arm/check_system.py --pictures pictures
+python3 tools/checks/arm/check_system.py --pictures pictures
 ```
 
 The root target uses a 60-second limit and the default network settings. For explicit options, call the builder directly:
 
 ```sh
-python3 kernel/arm/rust/build.py --system --seconds 60 --address 192.168.178.36/24 --gateway 192.168.178.1 --dns 192.168.178.1
+python3 tools/build/arm_build.py --system --seconds 60 --address 192.168.178.36/24 --gateway 192.168.178.1 --dns 192.168.178.1
 ```
 
 Use `--address dhcp` for automatic configuration. The allowed run time is 10 to 86400 seconds. Explicitly passing `--seconds 0` with `--system` removes the time limit and runs until `restart`; the watchdog is still refreshed only by working code, and a restart request does not extend its deadline. The board scripts keep the 60-second default.
