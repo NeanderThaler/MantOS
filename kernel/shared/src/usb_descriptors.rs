@@ -122,6 +122,7 @@ pub fn parse_configuration(bytes: &[u8]) -> Result<Configuration, Error> {
     let mut configuration = Configuration::from_header(header);
     let mut current: Option<usize> = None;
     let mut interface_count = 0;
+    let mut companion_endpoint: Option<usize> = None;
 
     for descriptor in crate::usb::Descriptors::new(&bytes[9..total]) {
         let descriptor = descriptor?;
@@ -161,6 +162,7 @@ pub fn parse_configuration(bytes: &[u8]) -> Result<Configuration, Error> {
                 }
                 finish_setting(&configuration, current)?;
                 current = Some(configuration.push(InterfaceSetting::new(descriptor))?);
+                companion_endpoint = None;
             }
             5 => {
                 if descriptor.len() != 7 && descriptor.len() != 9 {
@@ -190,10 +192,29 @@ pub fn parse_configuration(bytes: &[u8]) -> Result<Configuration, Error> {
                     return Err(Error::Descriptor);
                 }
                 setting.push(endpoint)?;
+                companion_endpoint = Some(setting.endpoints_len - 1);
+            }
+            48 => {
+                if descriptor.len() != 6 {
+                    return Err(Error::Descriptor);
+                }
+                let setting_index = current.ok_or(Error::Descriptor)?;
+                let endpoint_index = companion_endpoint.take().ok_or(Error::Descriptor)?;
+                let setting = configuration.settings[setting_index]
+                    .as_mut()
+                    .ok_or(Error::Descriptor)?;
+                let endpoint = setting.endpoints[endpoint_index]
+                    .as_mut()
+                    .ok_or(Error::Descriptor)?;
+                if endpoint.max_burst.is_some() {
+                    return Err(Error::Descriptor);
+                }
+                endpoint.max_burst = Some(descriptor[2]);
+                endpoint.max_esit_payload = Some(u16::from_le_bytes([descriptor[4], descriptor[5]]));
             }
             2 => return Err(Error::Descriptor),
             // Class-specific descriptors are interpreted by their class driver.
-            _ => {}
+            _ => companion_endpoint = None,
         }
     }
     finish_setting(&configuration, current)?;
@@ -238,6 +259,32 @@ mod tests {
         7, 5, 1, 2, 64, 0, 0, 9, 4, 0, 1, 1, 3, 1, 1, 0,
         7, 5, 0x82, 3, 8, 0, 10,
     ];
+
+    #[test]
+    fn parses_a_superspeed_endpoint_companion() {
+        const SUPER_SPEED: [u8; 31] = [
+            9, 2, 31, 0, 1, 1, 0, 0x80, 50, 9, 4, 0, 0, 1, 0xff, 0, 0, 0, 7, 5,
+            0x81, 2, 0, 2, 0, 6, 48, 0, 0, 0, 0,
+        ];
+        let configuration = parse_configuration(&SUPER_SPEED).unwrap();
+        let endpoint = configuration
+            .get(0, 0)
+            .unwrap()
+            .get_endpoint(1, EndpointDirection::In)
+            .unwrap();
+        assert_eq!(endpoint.max_packet_size, 512);
+        assert_eq!(endpoint.max_burst, Some(0));
+        assert_eq!(endpoint.max_esit_payload, Some(0));
+    }
+
+    #[test]
+    fn rejects_a_companion_without_an_immediately_preceding_endpoint() {
+        const INVALID: [u8; 35] = [
+            9, 2, 35, 0, 1, 1, 0, 0x80, 50, 9, 4, 0, 0, 1, 0xff, 0, 0, 0, 7, 5,
+            0x81, 2, 0, 2, 0, 4, 0x24, 0, 0, 6, 48, 0, 0, 0, 0,
+        ];
+        assert_eq!(parse_configuration(&INVALID), Err(Error::Descriptor));
+    }
 
     #[test]
     fn parses_multiple_interfaces_and_bulk_interrupt_endpoints() {

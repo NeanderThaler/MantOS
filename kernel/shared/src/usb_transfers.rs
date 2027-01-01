@@ -1,9 +1,10 @@
 //! Hardware-independent USB transfer contracts and nonblocking state machines.
 //!
 //! A host controller submits transfers and reports completions. A device pipe
-//! drives those transfers to a terminal result without allocating. The caller
-//! retains ownership of a transfer buffer until `Transfer::release` succeeds;
-//! the host must not access it before then.
+//! drives those transfers to a terminal result without allocating. The host uses
+//! DMA bounce buffers: outgoing bytes are copied at submission and incoming
+//! bytes are copied to the caller when the transfer is released. `Transfer`
+//! retains the caller's buffer borrow until that release succeeds.
 
 use crate::usb::Error;
 use crate::usb_model::{DeviceStatus, SetupPacket, TransferResult, TransferStatus};
@@ -17,7 +18,8 @@ pub struct TransferHandle(pub u32);
 /// Controller operations needed by class drivers. Endpoint addresses include
 /// bit 7 for IN, as in a USB endpoint descriptor.
 pub trait Host {
-    /// Submit a control transfer. `data` is owned by the caller until release.
+    /// Submit a control transfer. The caller keeps the buffer borrowed until
+    /// `release` succeeds; the host copies through its DMA bounce buffer.
     fn submit_control(
         &mut self,
         device: DeviceHandle,
@@ -41,8 +43,13 @@ pub trait Host {
     /// Cancel one transfer. If completion won the race, return its result.
     fn cancel(&mut self, handle: TransferHandle) -> Result<TransferResult, Error>;
 
-    /// Release controller resources after a terminal transfer result.
-    fn release(&mut self, handle: TransferHandle) -> Result<(), Error>;
+    /// Release controller resources and copy received bytes to the original
+    /// caller buffer only after the controller confirms DMA quiescence.
+    fn release(
+        &mut self,
+        handle: TransferHandle,
+        buffer: &mut [u8],
+    ) -> Result<(), Error>;
 
     /// Clear a stalled endpoint in both the device and the controller.
     fn clear_halt(&mut self, device: DeviceHandle, endpoint: u8) -> Result<(), Error>;
@@ -65,14 +72,14 @@ pub enum TransferState {
     Disconnected,
 }
 
-/// One owned transfer and its controller handle. The buffer borrow prevents
-/// the caller from accessing data while the controller may still use it.
+/// One owned transfer and its controller handle. DMA buffers belong to the host.
 pub struct Transfer<'a> {
     handle: TransferHandle,
     buffer: &'a mut [u8],
     state: TransferState,
     result: TransferResult,
     deadline_ms: u64,
+    released: bool,
 }
 
 impl<'a> Transfer<'a> {
@@ -108,6 +115,7 @@ impl<'a> Transfer<'a> {
             state: TransferState::Submitted,
             result: TransferResult::completed(0),
             deadline_ms,
+            released: false,
         }
     }
 
@@ -188,11 +196,22 @@ impl<'a> Transfer<'a> {
         if self.state == TransferState::Submitted {
             return Err(Error::Transfer);
         }
-        host.release(self.handle)
+        if self.released {
+            return Ok(());
+        }
+        host.release(self.handle, &mut *self.buffer)?;
+        self.released = true;
+        Ok(())
     }
 
-    pub fn into_buffer(self) -> &'a mut [u8] {
-        self.buffer
+    pub fn into_buffer(self) -> Result<&'a mut [u8], Error> {
+        if self.released {
+            Ok(self.buffer)
+        } else {
+            // Do not end the borrow while the host may still use DMA memory.
+            core::mem::forget(self);
+            Err(Error::Transfer)
+        }
     }
 }
 
@@ -239,12 +258,16 @@ fn run(mut transfer: Transfer<'_>, host: &mut impl Host) -> Result<TransferResul
             Err(error) => break Err(error),
         }
     };
-    let release = transfer.release(host);
-    let _buffer = transfer.into_buffer();
-    match (result, release) {
-        (Ok(result), Ok(())) => Ok(result),
-        (Err(error), _) => Err(error),
-        (Ok(_), Err(error)) => Err(error),
+    if let Err(error) = transfer.release(host) {
+        // The host still owns DMA resources. Forget the transfer rather than
+        // dropping its buffer borrow and allowing the caller to reuse memory.
+        core::mem::forget(transfer);
+        return Err(error);
+    }
+    let _buffer = transfer.into_buffer().unwrap();
+    match result {
+        Ok(result) => Ok(result),
+        Err(error) => Err(error),
     }
 }
 
@@ -266,6 +289,7 @@ mod tests {
         now: u64,
         cancelled: Option<TransferHandle>,
         released: Option<TransferHandle>,
+        release_error: bool,
         halted: Option<(DeviceHandle, u8)>,
         status: DeviceStatus,
         automatic: Option<TransferResult>,
@@ -279,6 +303,7 @@ mod tests {
                 now: 0,
                 cancelled: None,
                 released: None,
+                release_error: false,
                 halted: None,
                 status: DeviceStatus::connected(),
                 automatic: None,
@@ -338,7 +363,10 @@ mod tests {
             })
         }
 
-        fn release(&mut self, handle: TransferHandle) -> Result<(), Error> {
+        fn release(&mut self, handle: TransferHandle, _buffer: &mut [u8]) -> Result<(), Error> {
+            if self.release_error {
+                return Err(Error::Transfer);
+            }
             self.released = Some(handle);
             Ok(())
         }
@@ -391,7 +419,7 @@ mod tests {
         assert_eq!(transfer.poll(&mut host), Ok(Some(TransferResult::short(3))));
         assert_eq!(transfer.state(), TransferState::Completed);
         transfer.release(&mut host).unwrap();
-        assert_eq!(transfer.into_buffer(), &[0; 4]);
+        assert_eq!(transfer.into_buffer().unwrap(), &[0; 4]);
 
         let mut data = [0; 4];
         let mut transfer = data_transfer(&mut host, &mut data);
@@ -494,6 +522,22 @@ mod tests {
             .clear_halt(&mut host, DeviceHandle(7), 0x82)
             .unwrap();
         assert_eq!(host.halted, Some((DeviceHandle(7), 0x82)));
+    }
+
+    #[test]
+    fn failed_release_can_be_retried_without_losing_the_buffer() {
+        let mut host = MockHost::new();
+        host.automatic = Some(TransferResult::completed(4));
+        let mut data = [0; 4];
+        let mut transfer = data_transfer(&mut host, &mut data);
+        host.complete(transfer.handle(), TransferResult::completed(4));
+        assert_eq!(transfer.poll(&mut host), Ok(Some(TransferResult::completed(4))));
+        host.release_error = true;
+        assert_eq!(transfer.release(&mut host), Err(Error::Transfer));
+        assert!(host.released.is_none());
+        host.release_error = false;
+        transfer.release(&mut host).unwrap();
+        assert_eq!(transfer.into_buffer().unwrap(), &[0; 4]);
     }
 
     #[test]
