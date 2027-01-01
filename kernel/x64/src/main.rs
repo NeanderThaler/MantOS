@@ -181,6 +181,7 @@ extern "C" fn kernel_main() -> ! {
     }
     serial::write(b'\n');
 
+    sched::init_fp();
     sched::spawn(shell_thread);
     kernel_update::spawn_confirmation();
     arch::x86_64::idt::disable_interrupts();
