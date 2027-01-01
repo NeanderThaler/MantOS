@@ -81,13 +81,13 @@ The [disk builder](../tools/rustc_disk.py) installs the [source](../tools/rustc_
 /answer
 ```
 
-The expected result is `Program ended with status 42`. The linker accepts a single self-contained x86-64 ELF object with a returning `_start` function, adds a MantOS exit syscall and separates code and writable data. It can search simple Rust archives but does not replace `rust-lld`. Cranelift reports ABI warnings for SSE versus the soft-float libraries. The test is integer-only; do not assume floating-point compatibility or general `alloc`, `std` or Cargo support.
+The expected result is `Program ended with status 42`. The linker accepts a single self-contained x86-64 ELF object with a returning `_start` function, adds a MantOS exit syscall and separates code and writable data. It can search simple Rust archives but does not replace `rust-lld`. The PC target uses the x86-64 SSE2 ABI consistently in the target JSON, the pinned rustc target, and the rebuilt standard libraries. The test is integer-only; floating-point compatibility is checked separately by `--float`.
 
 ### Bounded allocation check
 
 `--alloc` runs `/bin/rustc @/vecargs`, `/bin/ld /vec.o /vector` and `/vector` on the same snapshot. The [example](../tools/rustc_alloc.rs) grows a `Vec<u64>` in a 4096-byte single-threaded arena, checks all 32 values and returns 73. The linker resolves the object's GOTPCREL references through a read-only table. This object needs no external symbols. This example does not require archive resolution.
 
-The PC QEMU check returned 42 and 73 respectively. The allocation object had no XMM, YMM or ZMM operands in disassembly, but Cranelift still warned about SSE and soft-float. These checks do not establish general ABI compatibility, a reclaiming heap or the ability to link arbitrary `alloc` or `std` programs.
+The PC QEMU check returned 42 and 73 respectively. These checks do not establish general ABI compatibility, a reclaiming heap or the ability to link arbitrary `alloc` or `std` programs.
 
 ### Two crates in the guest
 
@@ -102,6 +102,30 @@ Use `--pair` on a newly built compiler disk. The checker compiles the [library](
 
 PC QEMU returned 87. The caller has an undefined `pair_add` reference and the library provides its definition. The [archive reader](../tools/rustc_archive.rs) and linker select members needed by global references, including transitive dependencies. This does not establish general `std` linking or Cargo support.
 
+### Floating-point ABI check
+
+Use `--float` on a newly built compiler disk. The checker compiles the
+[floating-point library](../tools/rustc_float_lib.rs) and [caller](../tools/rustc_float_main.rs)
+separately with the same target, links them, and runs the result:
+
+```text
+/bin/rustc @/floatlibargs
+/bin/rustc @/floatmainargs
+/bin/ld /floatmain.o /floatapp /libfloatlib.rlib
+/floatapp
+```
+
+The expected result is `Program ended with status 91`. The library performs `f64` addition and
+`f32` multiplication across a crate boundary. This checks SSE2 code generation and ABI agreement.
+
+With `--std --float-thread`, the checker also compiles and links
+[the threaded probe](../tools/rustc_float_thread.rs). Parent and child threads keep different
+values in XMM0 across syscall 16 (`SYS_YIELD`) and verify them after the switch. A small NASM
+helper performs the syscall because Cranelift’s global-assembly path is unsupported on MantOS.
+The expected output is `float thread ok`. The x86-64 kernel enables FXSR and saves/restores a per-thread
+512-byte FX area at context switches and first thread entry. This tests register preservation;
+it does not establish general SIMD or physical-hardware support.
+
 ### Bounded standard library check
 
 `--std` on the disk builder uses the matching pinned host compiler and an empty `main` to discover the unwind runtime dependencies and allocator shim. GNU `nm` checks the shim symbols. GNU `ar` packages the shim and selected target libraries into `/runtime.a`; the empty application and its objects are not installed. The [application](../tools/rustc_std.rs) is supplied as source only. Omit `--std` from both commands to skip this fixture.
@@ -115,7 +139,7 @@ In PC QEMU `--std` runs:
 native std ok
 ```
 
-The guest compiles with `-Cpanic=unwind`, links the runtime's `_start` directly and returns to the shell. Archive extraction handles weak symbols and the linker emits a GNU unwind lookup header. This checks normal startup and output only; it does not check panic recovery, floating-point compatibility, Cargo or a general-purpose linker.
+The guest compiles with `-Cpanic=unwind`, links the runtime's `_start` directly and returns to the shell. Archive extraction handles weak symbols and the linker emits a GNU unwind lookup header. This checks normal startup and output only; it does not check panic recovery, Cargo or a general-purpose linker.
 
 ### Bounded offline Cargo check
 
@@ -143,7 +167,7 @@ The QEMU check runs:
 /project/target/debug/cargo-probe
 ```
 
-The fixture has a root crate, `message`, and `greeting`; the expected output is `Hello, MantOS!`. This checks recursive local path dependency compilation and linking, not general Cargo compatibility. The guest still has the SSE/soft-float ABI warnings described above.
+The fixture has a root crate, `message`, and `greeting`; the expected output is `Hello, MantOS!`. This checks recursive local path dependency compilation and linking, not general Cargo compatibility.
 
 `python3 tools/rustc_abi_check.py OBJECT_OR_EXECUTABLE` scans executable ranges using GNU objdump. A clean scan is not proof of ABI compatibility. Linear decoding can misinterpret embedded data: the allocation executable flagged a possible x87 instruction and undecodable bytes and needs further inspection.
 
