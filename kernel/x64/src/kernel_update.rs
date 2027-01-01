@@ -25,6 +25,14 @@ static CONFIRMED: AtomicBool = AtomicBool::new(false);
 static RELOADED: AtomicBool = AtomicBool::new(false);
 static mut SELECTED_SLOT: u8 = u8::MAX;
 
+pub(crate) fn bios_slot() -> Option<u8> {
+    if TRIAL.load(Ordering::Acquire) || RELOADED.load(Ordering::Acquire) {
+        return None;
+    }
+    let slot = unsafe { SELECTED_SLOT };
+    (slot < 7).then_some(slot)
+}
+
 pub fn report(text: &str) {
     serial::write_str(text);
     vga::write_str(text);
@@ -211,7 +219,7 @@ fn append_decimal(output: &mut [u8], at: &mut usize, mut value: u32) -> bool {
     true
 }
 
-fn make_manifest<'a>(output: &'a mut [u8], size: u32, digest: &[u8; 32]) -> Option<&'a str> {
+pub(crate) fn make_manifest<'a>(output: &'a mut [u8], size: u32, digest: &[u8; 32]) -> Option<&'a str> {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut at = 0;
     if !append_bytes(output, &mut at, b"version: installed\nkernel: kernel.sys\nsize: ") ||
@@ -234,7 +242,7 @@ fn slot_directory(folder: u8) -> Option<&'static str> {
     state::FOLDERS.get(folder as usize).copied()
 }
 
-fn full_slot_path<'a>(folder: u8, name: &str, output: &'a mut [u8; 40]) -> Option<&'a str> {
+pub(crate) fn full_slot_path<'a>(folder: u8, name: &str, output: &'a mut [u8; 40]) -> Option<&'a str> {
     let folder = slot_directory(folder)?;
     let prefix = b"/MantOS/kernel/";
     if prefix.len() + folder.len() + name.len() + 1 >= output.len() {

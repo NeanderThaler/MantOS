@@ -15,6 +15,37 @@ const DATA_LBA: u64 = PARTITION_LBA + 33;
 const ROOT_LBA: u64 = DATA_LBA;
 const FAT32_EOC: u32 = 0x0fff_fff8;
 
+#[test]
+fn bios_prefix_limits_staging_allocations_and_restores_normal_limit() {
+    let mut fat = Fat32::mount(MockDisk::new()).unwrap();
+    // 33 sectors of metadata, then the root and the existing hello file.
+    let used = 35;
+    assert_eq!(fat.within_prefix(used, |fat| fat.write_file("/stage", b"new")),
+               Ok(Err(Fat32Error::NoSpace)));
+    assert_eq!(fat.file_size("/hello.txt"), Ok(5));
+    assert_eq!(fat.file_size("/stage"), Err(Fat32Error::File(FileError::NotFound)));
+    fat.write_file("/stage", b"new").unwrap();
+    assert_eq!(fat.within_prefix(used, |_| ()), Err(Fat32Error::NoSpace));
+}
+
+#[test]
+fn bios_selector_overwrite_leaves_directory_sector_untouched() {
+    let mut fat = Fat32::mount(MockDisk::new()).unwrap();
+    let old = [1; SECTOR_SIZE];
+    let new = [2; SECTOR_SIZE];
+    fat.write_file("/boot.st8", &old).unwrap();
+    let before = fat.device().bytes.clone();
+    let writes = fat.device().write_count;
+    fat.device_mut().fail_write_lba = Some(ROOT_LBA);
+    fat.overwrite_file_sector("/boot.st8", &new).unwrap();
+    assert_eq!(fat.device().write_count - writes, 1);
+    let root = ROOT_LBA as usize * SECTOR_SIZE;
+    assert_eq!(&fat.device().bytes[root..root + SECTOR_SIZE], &before[root..root + SECTOR_SIZE]);
+    let mut readback = [0; SECTOR_SIZE];
+    assert_eq!(fat.read_file("/boot.st8", &mut readback), Ok(SECTOR_SIZE));
+    assert_eq!(readback, new);
+}
+
 struct MockDisk {
     bytes: Vec<u8>,
     read_count: usize,

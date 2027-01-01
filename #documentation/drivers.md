@@ -76,6 +76,8 @@ The protocol is [usb_storage.rs](../kernel/shared/src/usb_storage.rs), shared by
 
 The driver supports inquiry, readiness, sense, capacity, read, write and cache synchronization. It accepts only 512-byte sectors and capacities up to 2 TiB, and uses only LUN 0. Command, data and status lengths, tags, residues and status bytes are checked. A stall causes endpoint-halt clearing and a bulk-only transport reset; a failed or disconnected device is removed. Every packet and request has a time limit.
 
+On the PC, a connected direct-access LUN may try `SYNCHRONIZE CACHE(16)` after `SYNCHRONIZE CACHE(10)` reports current sense `05/20/00` (invalid opcode) without BOT recovery. Both commands cover the whole LUN and wait for completion. Only a successful cache command permits writes; after a valid CACHE(16) completion, later flushes use CACHE(16) on that attachment. A rejected command, missing sense or transport failure is not evidence of write-through.
+
 Other kernel threads can request up to 16 sectors at a time through the USB thread. They are one SCSI command. A USB round goes on with it for up to 2 ms, so that busy programs do not slow it down much. A packet without an answer within 400 ms is sent again, until the command has taken 5 seconds. The controller's uncached bounce buffer is used for DMA. A removed stick finishes the waiting request with an error.
 
 A stick with exactly one FAT32 partition in its MBR appears at `/usb`. Programs can list, read, write, append, create folders and delete files there. The first use mounts it; another layout is refused with a line in the log. A program on the stick must be copied to `/tmp` before it can start, because no other thread may run while a program is loaded.

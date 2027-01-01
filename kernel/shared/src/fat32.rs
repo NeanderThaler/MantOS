@@ -229,6 +229,7 @@ pub struct Fat32<B: BlockDevice> {
     device: B,
     geometry: Fat32Geometry,
     next_free_cluster: u32,
+    allocation_end: Option<u32>,
     fat: FatSector,
     fat_generation: u64,
     read_position: Option<ReadPosition>,
@@ -248,6 +249,7 @@ impl<B: BlockDevice> Fat32<B> {
             device,
             geometry,
             next_free_cluster: 2,
+            allocation_end: None,
             fat: FatSector::EMPTY,
             fat_generation: 0,
             read_position: None,
@@ -365,6 +367,27 @@ impl<B: BlockDevice> Fat32<B> {
 
     pub fn device_mut(&mut self) -> &mut B {
         &mut self.device
+    }
+
+    /// Runs a sequence of allocations without extending the used prefix past
+    /// `sectors` from the start of the partition. Refuses an already larger FAT.
+    pub fn within_prefix<R>(
+        &mut self, sectors: u64, operation: impl FnOnce(&mut Self) -> R,
+    ) -> Result<R, Fat32Error> {
+        let overhead = self.geometry.data_start_lba();
+        let clusters = sectors.checked_sub(overhead).ok_or(Fat32Error::NoSpace)?
+            / self.geometry.sectors_per_cluster();
+        let max = self.max_cluster()?;
+        let last = (clusters + 1).min(u64::from(self.allocation_end.unwrap_or(max))) as u32;
+        for cluster in (last + 1)..=max {
+            if !self.cluster_is_free(cluster)? {
+                return Err(Fat32Error::NoSpace);
+            }
+        }
+        let previous = self.allocation_end.replace(last);
+        let result = operation(self);
+        self.allocation_end = previous;
+        Ok(result)
     }
 
     pub fn into_inner(self) -> B {
@@ -566,6 +589,15 @@ impl<B: BlockDevice> Fat32<B> {
 
     /// Replaces the first sector of an existing 512-byte file and flushes it.
     pub fn write_file_sector(&mut self, path: &str, input: &Sector) -> Result<(), Fat32Error> {
+        self.replace_sector_data(path, input, true)
+    }
+
+    /// Updates an existing 512-byte file without rewriting its directory entry.
+    pub fn overwrite_file_sector(&mut self, path: &str, input: &Sector) -> Result<(), Fat32Error> {
+        self.replace_sector_data(path, input, false)
+    }
+
+    fn replace_sector_data(&mut self, path: &str, input: &Sector, touch: bool) -> Result<(), Fat32Error> {
         let (parent, component) = split_parent(path)?;
         let directory = self.find_directory(parent)?;
         let entry = self.find_entry(directory, component)?;
@@ -575,7 +607,9 @@ impl<B: BlockDevice> Fat32<B> {
         self.validate_file_chain(entry.first_cluster, SECTOR_SIZE)?;
         let lba = self.cluster_lba(entry.first_cluster, 0)?;
         self.device.write_sector(lba, input)?;
-        self.touch(&entry)?;
+        if touch {
+            self.touch(&entry)?;
+        }
         self.flush()
     }
 
@@ -2439,7 +2473,7 @@ impl<B: BlockDevice> Fat32<B> {
     }
 
     fn find_free_cluster(&mut self) -> Result<u32, Fat32Error> {
-        let max = self.max_cluster()?;
+        let max = self.allocation_end.map_or(self.max_cluster()?, |end| end);
         let end = max.checked_add(1).ok_or(Fat32Error::Corrupt)?;
         let mut start = self.next_free_cluster.max(2);
         if start > end {
