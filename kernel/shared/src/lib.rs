@@ -57,6 +57,8 @@ pub mod text_log;
 pub mod thread;
 pub use mantos_abi::time;
 pub mod usb;
+pub mod usb_descriptors;
+pub mod usb_model;
 pub use mantos_abi::usb_abi;
 pub mod usb_storage;
 pub mod usb_volume;
