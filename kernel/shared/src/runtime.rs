@@ -10,6 +10,7 @@ use core::ops::{Deref, DerefMut};
 use crate::blocks::order_for;
 use crate::console::Console;
 use crate::files::FileSystem;
+use crate::loader::DetailedLoadError;
 use crate::messages::Messages;
 use crate::net::stack::Stack;
 use crate::program_memory::ProgramMemory;
@@ -28,6 +29,13 @@ pub const ERROR_FULL: i32 = -2;
 pub const ERROR_NO_MEMORY: i32 = -3;
 pub const ERROR_NOT_FOUND: i32 = -4;
 pub const ERROR_BUSY: i32 = -5;
+
+/// A detailed program load or start failure.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DetailedStartError {
+    Load(DetailedLoadError),
+    Code(i32),
+}
 
 /// Packed launch text, read without requiring a contiguous kernel buffer.
 pub trait TextSource {
@@ -190,6 +198,11 @@ pub trait Target: Threads + ProgramMemory {
     /// Loads a program. Returns the record of its memory and its first address,
     /// or one of the error codes above.
     fn load(path: &str) -> Result<(Process, u64), i32>;
+    /// Loads a program with detailed errors. Existing targets keep their old
+    /// loader and only translate its error code.
+    fn load_detailed(path: &str) -> Result<(Process, u64), DetailedLoadError> {
+        Self::load(path).map_err(DetailedLoadError::from)
+    }
     /// Loads an ELF image retained in allocator-owned pages.
     fn load_memory(path: &str, first: u64, length: usize) -> Result<(Process, u64), i32>;
     fn write_process_context(process: &Process, address: u64, input: &[u8]) -> bool {
@@ -250,9 +263,11 @@ pub trait Target: Threads + ProgramMemory {
         arguments: &dyn TextSource,
         environment: &dyn TextSource,
         working_directory: Option<&str>,
+        path: &str,
     ) -> Result<crate::process::Arguments, i32> {
         if arguments.len() > crate::process::ARGUMENT_BYTES
             || environment.len() > crate::process::ARGUMENT_BYTES
+            || path.len() >= crate::process::EXECUTABLE_PATH_CAPACITY
             || working_directory
                 .is_some_and(|path| path.len() >= crate::process::WORKING_DIRECTORY_CAPACITY)
         {
@@ -288,6 +303,16 @@ pub trait Target: Threads + ProgramMemory {
         copy_source(arguments, base)?;
         let environment_base = base + arguments.len() as u64;
         copy_source(environment, environment_base)?;
+        let executable = environment_base + environment.len() as u64;
+        if !Self::write_process_context(process, executable, path.as_bytes())
+            || !Self::write_process_context(
+                process,
+                executable + path.len() as u64,
+                b"\0",
+            )
+        {
+            return Err(ERROR_NO_MEMORY);
+        }
         let directory_length = if let Some(path) = working_directory {
             let length = path.len();
             let mut bytes = [0; crate::process::WORKING_DIRECTORY_CAPACITY];
@@ -674,6 +699,26 @@ pub fn start<T: Target>(path: &str, arguments: &[&str]) -> Result<u32, i32> {
     start_inner::<T>(path, &SliceText(arguments), None, false, None)
 }
 
+/// Loads and starts a program without hiding detailed load failures.
+pub fn start_detailed<T: Target>(
+    path: &str,
+    arguments: &[&str],
+) -> Result<u32, DetailedStartError> {
+    let arguments = SliceText(arguments);
+    if arguments.len() > crate::process::ARGUMENT_BYTES {
+        return Err(DetailedStartError::Code(ERROR_INVALID));
+    }
+    load_and_start_with::<T, u32, DetailedStartError>(
+        false,
+        || T::load_detailed(path).map_err(DetailedStartError::Load),
+        |program| {
+            start_held::<T>(path, program, &arguments, false, None, &[], None)
+                .map(|(id, _)| id)
+                .map_err(DetailedStartError::Code)
+        },
+    )
+}
+
 /// Starts a kernel-owned program, not a child of the calling process.
 pub fn start_detached<T: Target>(path: &str, arguments: &[&str]) -> Result<u32, i32> {
     start_inner::<T>(path, &SliceText(arguments), None, true, None)
@@ -783,6 +828,21 @@ fn load_and_start<T: Target, R>(
     detached: bool,
     start: impl FnOnce((Process, u64)) -> Result<R, i32>,
 ) -> Result<R, i32> {
+    load_and_start_with::<T, R, i32>(
+        detached,
+        move || match saved {
+            Some((first, length)) => T::load_memory(path, first, length),
+            None => T::load(path),
+        },
+        start,
+    )
+}
+
+fn load_and_start_with<T: Target, R, E>(
+    detached: bool,
+    load: impl FnOnce() -> Result<(Process, u64), E>,
+    start: impl FnOnce((Process, u64)) -> Result<R, E>,
+) -> Result<R, E> {
     let alone = detached || T::current_process().is_none();
     if alone {
         T::hold();
@@ -794,10 +854,7 @@ fn load_and_start<T: Target, R>(
             break;
         }
     }
-    let program = match saved {
-        Some((first, length)) => T::load_memory(path, first, length),
-        None => T::load(path),
-    };
+    let program = load();
     if !alone {
         // No other start may choose the same place before this one has filled it.
         T::hold();
@@ -822,12 +879,19 @@ fn start_held<T: Target>(
         .then(T::current_process)
         .flatten()
         .map(|index| locked::<T, _>(|table| *table.get(index)));
+    // The filesystem loader treats a launch path without a leading slash as root-relative.
+    let mut executable = [0; crate::process::EXECUTABLE_PATH_CAPACITY];
+    let executable_length = crate::process::normalize_executable_path(path, "/", &mut executable)
+        .ok_or(ERROR_INVALID)?;
+    let launch_path = core::str::from_utf8(&executable[..executable_length])
+        .map_err(|_| ERROR_INVALID)?;
     let arguments = T::write_context(
         &mut memory,
         parent_record.as_ref(),
         arguments,
         environment,
         working_directory,
+        launch_path,
     );
     let arguments = arguments.inspect_err(|_| T::free_memory(&memory))?;
     let arguments = Some(arguments);
@@ -1845,7 +1909,10 @@ pub(crate) mod tests {
                 assert_eq!(kill::<Self>(id), Ok(()));
                 machine(|machine| machine.current = current);
             }
-            if path != "/bin/good" && !path.starts_with("/MantOS/kernel/current/") {
+            if path != "/bin/good"
+                && path != "bin/good"
+                && !path.starts_with("/MantOS/kernel/current/")
+            {
                 return Err(ERROR_NOT_FOUND);
             }
             let pages = Process {
@@ -1951,6 +2018,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn detailed_start_separates_load_and_start_errors() {
+        reset_processes();
+        set_startable(true);
+        assert_eq!(
+            start_detailed::<Machine>("/bin/bad", &[]),
+            Err(DetailedStartError::Load(DetailedLoadError::NotFound))
+        );
+        let too_long = "a".repeat(crate::process::ARGUMENT_BYTES);
+        assert_eq!(
+            start_detailed::<Machine>("/bin/bad", &[too_long.as_str()]),
+            Err(DetailedStartError::Code(ERROR_INVALID))
+        );
+        set_startable(false);
+        assert_eq!(
+            start_detailed::<Machine>("/bin/good", &[]),
+            Err(DetailedStartError::Code(ERROR_NO_MEMORY))
+        );
+        set_startable(true);
+        reset_processes();
+    }
+
+    #[test]
     fn a_failed_start_leaves_nothing_behind() {
         assert_eq!(start::<Machine>("/bin/bad", &[]), Err(ERROR_NOT_FOUND));
         let too_long = "a".repeat(crate::process::ARGUMENT_BYTES);
@@ -1990,6 +2079,16 @@ pub(crate) mod tests {
             let stored = *table.arguments(index).unwrap();
             let process = table.get(index);
             assert_eq!(process.context_pages, 3);
+            let mut executable = [0; crate::process::EXECUTABLE_PATH_CAPACITY];
+            let path_length = b"/bin/good".len();
+            let executable_address = stored.executable_address::<Machine>(process).unwrap();
+            assert!(Machine::read_context(
+                process,
+                executable_address,
+                &mut executable[..=path_length]
+            ));
+            assert_eq!(&executable[..path_length], b"/bin/good");
+            assert_eq!(executable[path_length], 0);
             let mut output = std::vec![0; 6000];
             for (index, text) in arguments.iter().enumerate() {
                 let length = stored.get::<Machine>(process, index, &mut output);
@@ -2000,6 +2099,21 @@ pub(crate) mod tests {
             let of_environment =
                 |index| stored.length::<Machine>(process, stored.environment_address, 2, index);
             assert_eq!([0, 1, 2].map(of_environment), [Some(6), Some(5000), None]);
+        });
+    }
+
+    #[test]
+    fn root_relative_launch_paths_are_retained_as_absolute_paths() {
+        let id = start::<Machine>("bin/good", &[]).unwrap();
+        locked::<Machine, _>(|table| {
+            let index = table.find(id).unwrap();
+            let stored = *table.arguments(index).unwrap();
+            let process = table.get(index);
+            let address = stored.executable_address::<Machine>(process).unwrap();
+            let mut output = [0; crate::process::EXECUTABLE_PATH_CAPACITY];
+            assert!(Machine::read_context(process, address, &mut output));
+            let length = output.iter().position(|byte| *byte == 0).unwrap();
+            assert_eq!(&output[..length], b"/bin/good");
         });
     }
 

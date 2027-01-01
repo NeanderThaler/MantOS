@@ -9,5 +9,5 @@ name = "mantos_settings"
 path = "src/lib.rs"
 
 [dependencies]
-mantos-core = { path = "../../kernel/shared" }
+mantos-abi = { path = "../../abi" }
 mantos-sdk = { path = "../sdk" }

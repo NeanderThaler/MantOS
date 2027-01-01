@@ -15,6 +15,8 @@ import sys
 
 NIGHTLY = "nightly-2026-12-01"
 TARGET = "armv6-none-eabi"
+# std needs target_os="mantos"; TARGET remains the legacy output directory.
+STD_TARGET = "armv6-unknown-mantos"
 PREFIX = "arm-linux-gnueabihf-"
 ROOT = Path(__file__).resolve().parent
 
@@ -174,6 +176,27 @@ def build_large_program(directory, name):
     return directory / "program-build" / TARGET / "release" / name
 
 
+def build_fetch(directory):
+    """Build std fetch for the optional Pi Wi-Fi HTTP trial."""
+    repository = ROOT.parents[2]
+    script = repository / "programs/sdk/linker_arm_large.ld"
+    output = directory.resolve() / "program-build" / TARGET / "release" / "fetch"
+    environment = os.environ.copy()
+    environment.update({
+        "MANTOS_HTTPS_CRATE": str(repository / "programs/fetch"),
+        "MANTOS_HTTPS_BIN": "fetch",
+        "MANTOS_HTTPS_OUTPUT": str(output),
+        "MANTOS_HTTPS_LINKER": str(script),
+        "CARGO_PROFILE_RELEASE_STRIP": "true",
+        "CARGO_PROFILE_RELEASE_OPT_LEVEL": "z",
+        "CARGO_PROFILE_RELEASE_LTO": "true",
+    })
+    subprocess.run([
+        "bash", str(repository / "tools/std/https_build.sh"), STD_TARGET, "build",
+    ], check=True, env=environment)
+    return output
+
+
 def ssh_key_seed(path):
     """The secret of an Ed25519 key without passphrase, as ssh-keygen writes it."""
     error = ValueError(f"{path} is not an Ed25519 key without passphrase")
@@ -209,6 +232,16 @@ def ssh_key_seed(path):
     return secret[:32]
 
 
+def program_names(tablet=False, test_modules=False, extra=()):
+    names = ["console", "demo", "fileserver", "hello", "load", "messages", "msh", "nslookup", "parent", "passwd", "ping", "status", "telnetd", "top", "tunnel", "webserver", "worker", *extra]
+    # Normal ARM images use the SDK API; the Wi-Fi HTTP trial needs /bin/fetch.
+    if not tablet and os.environ.get("MANTOS_RTL8188CUS_HTTP_TRIAL") == "1":
+        names.append("fetch")
+    if test_modules:
+        names.append("testmodule")
+    return names
+
+
 def build_programs(directory, address, gateway, dns, startup, test_modules=False, extra=(), tablet=False):
     """Cross-build the PC's programs from the same sources, for the kernel images."""
     programs = directory / "programs"
@@ -218,20 +251,22 @@ def build_programs(directory, address, gateway, dns, startup, test_modules=False
              "-Clink-arg=-zmax-page-size=4096", '--cfg=getrandom_backend="custom"']
     environment = os.environ | {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags),
                                 "CARGO_PROFILE_RELEASE_STRIP": "true"}
-    names = ["console", "demo", "fetch", "fileserver", "hello", "load", "messages", "msh", "nslookup", "parent", "passwd", "ping", "status", "telnetd", "top", "tunnel", "webserver", "worker", *extra]
-    if test_modules:
-        names.append("testmodule")
+    names = program_names(tablet, test_modules, extra)
     for name in names:
-        features = ["--features", "alloc"] if name in ("fetch", "worker") else []
-        if name == "webserver" and tablet:
-            features = ["--features", "tablet"]
-        build_std = "core,alloc" if name in ("fetch", "notepad", "worker", "taskmanager") else "core"
-        subprocess.run([
-            "cargo", "+" + NIGHTLY, "build", "--release", "--locked", "--target", TARGET,
-            "--manifest-path", ROOT.parents[2] / "programs" / name / "Cargo.toml",
-            "--target-dir", directory / "program-build", "-Zbuild-std=" + build_std, *features,
-        ], check=True, env=environment)
-        update(programs / name, (directory / "program-build" / TARGET / "release" / name).read_bytes())
+        if name == "fetch":
+            artifact = build_fetch(directory)
+        else:
+            features = ["--features", "alloc"] if name == "worker" else []
+            if name == "webserver" and tablet:
+                features = ["--features", "tablet"]
+            build_std = "core,alloc" if name in ("notepad", "worker", "taskmanager") else "core"
+            subprocess.run([
+                "cargo", "+" + NIGHTLY, "build", "--release", "--locked", "--target", TARGET,
+                "--manifest-path", ROOT.parents[2] / "programs" / name / "Cargo.toml",
+                "--target-dir", directory / "program-build", "-Zbuild-std=" + build_std, *features,
+            ], check=True, env=environment)
+            artifact = directory / "program-build" / TARGET / "release" / name
+        update(programs / name, artifact.read_bytes())
     if test_modules:
         fallback_env = environment.copy()
         subprocess.run([
