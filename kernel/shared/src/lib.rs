@@ -46,6 +46,8 @@ pub mod runtime;
 pub mod read_only;
 pub mod sched;
 pub mod screen;
+pub mod sd_flash;
+pub mod sd_flash_abi;
 pub mod settings;
 pub use mantos_abi::sha256;
 pub mod switching;

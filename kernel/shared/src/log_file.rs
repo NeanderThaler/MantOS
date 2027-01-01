@@ -139,6 +139,40 @@ impl<B: BlockDevice> LogOnly<B> {
         self.allowed = Runs::EMPTY;
         self.also = Runs::EMPTY;
     }
+
+    /// Opens the one explicit raw-flash operation. The guard is borrowed for
+    /// that operation only; ordinary `LogOnly` writes remain restricted.
+    #[doc(hidden)]
+    pub fn flash_guard(&mut self) -> FlashGuard<'_, B> {
+        FlashGuard { device: self }
+    }
+}
+
+/// Raw writes for the single guarded flash engine, not for filesystem updates.
+pub struct FlashGuard<'a, B> {
+    device: &'a mut LogOnly<B>,
+}
+
+impl<B: BlockDevice> BlockDevice for FlashGuard<'_, B> {
+    fn sector_count(&self) -> u64 {
+        self.device.sector_count()
+    }
+
+    fn flush(&mut self) -> Result<(), BlockError> {
+        self.device.flush()
+    }
+
+    fn read_sector_data(&mut self, lba: u64, buffer: &mut Sector) -> Result<(), BlockError> {
+        self.device.read_sector(lba, buffer)
+    }
+
+    fn write_sector_data(&mut self, lba: u64, buffer: &Sector) -> Result<(), BlockError> {
+        self.device.device.write_sector(lba, buffer)
+    }
+
+    fn write_sector_for_filesystem(&mut self, _lba: u64, _buffer: &[u8]) -> Result<(), BlockError> {
+        Err(BlockError::WriteUnsupported)
+    }
 }
 
 impl<B: BlockDevice> BlockDevice for LogOnly<B> {
