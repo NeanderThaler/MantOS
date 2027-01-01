@@ -22,6 +22,9 @@ use crate::drivers::{keyboard, mouse, pci, timer};
 use crate::fault::Console;
 use crate::process::{physical, Pc};
 
+pub mod adapter;
+pub use adapter::AdapterHost;
+use adapter::AdapterLocation;
 mod device;
 mod user;
 
@@ -118,6 +121,7 @@ struct Trb {
 }
 
 /// A ring that software fills; its last entry leads back to the start.
+#[derive(Clone, Copy)]
 struct Ring {
     page: u64,
     next: usize,
@@ -225,6 +229,7 @@ impl Disk {
 /// One interrupt endpoint of a keyboard or mouse.
 struct Input {
     slot: u32,
+    port: u32,
     endpoint: u32,
     ring: Ring,
     buffer: u64,
@@ -306,6 +311,10 @@ fn pause(hundredths: u64) {
 impl Ring {
     fn new() -> Option<Self> {
         Some(Self { page: page()?, next: 0, cycle: CYCLE })
+    }
+
+    fn next_request(&self) -> u64 {
+        self.page + (self.next * size_of::<Trb>()) as u64
     }
 
     /// Queues an entry and returns its address.
@@ -430,6 +439,7 @@ fn find_avm_endpoints(bytes: &[u8], speed: u32) -> Result<Option<Endpoints>, Err
 /// It is deliberately separate from the mounted storage device.
 struct AvmDevice {
     slot: u32,
+    port: u32,
     control: Ring,
     /// Endpoint numbers for input and output, and their rings.
     numbers: [u8; 2],
@@ -464,16 +474,24 @@ struct Controller {
     events: u64,
     event_next: usize,
     event_cycle: u32,
+    event_epoch: u64,
+    retired_events: [u64; MAX_SLOTS],
     inputs: [Option<Input>; MAX_INPUTS],
     disks: [Option<Disk>; MAX_SLOTS],
     /// The device whose driver is not here: the Wi-Fi stick of the kernel's
     /// driver, or the device of a module.
     device: Option<Device>,
+    /// Devices owned by the shared, multi-device host contract.
+    adapter: adapter::Adapter,
     avm: Option<AvmDevice>,
     /// The ports whose device has been looked at.
     seen: u64,
     /// The ports whose device was released and needs a reset.
     dirty: u64,
+    /// Root ports whose adapter replacement waits for slot teardown.
+    adapter_retry: u64,
+    /// Synchronous adapter enumerations which must finish before teardown.
+    enumeration_depth: usize,
     /// Whether ports can be switched off.
     port_power: bool,
     /// The completion code of the last command or control transfer; 0 without one.
@@ -513,6 +531,7 @@ impl Controller {
 
     /// The next event, if the controller has written one.
     fn event(&mut self) -> Option<Trb> {
+        self.event_epoch = self.event_epoch.wrapping_add(1);
         let at = self.events + (self.event_next * size_of::<Trb>()) as u64;
         let control: u32 = load(at, 12);
         if control & CYCLE != self.event_cycle {
@@ -634,33 +653,75 @@ impl Controller {
         attempt: u32,
         claim_only: bool,
     ) -> Result<bool, &'static str> {
-        let slot = self.command(0, TRB_ENABLE_SLOT << 10).ok_or("enable slot")?;
+        self.describe_location(
+            AdapterLocation::root(port),
+            speed,
+            attempt,
+            claim_only,
+            false,
+        )
+    }
+
+    fn describe_location(
+        &mut self,
+        location: AdapterLocation,
+        speed: u32,
+        attempt: u32,
+        claim_only: bool,
+        adapter_only: bool,
+    ) -> Result<bool, &'static str> {
+        self.enumeration_depth += 1;
+        let slot = match self.command(0, TRB_ENABLE_SLOT << 10) {
+            Some(slot) => slot,
+            None => {
+                self.enumeration_depth -= 1;
+                return Err("enable slot");
+            }
+        };
         let mut memory = SlotMemory::default();
-        let done = self.describe_slot(slot, port, speed, attempt, claim_only, &mut memory);
+        let done = self.describe_slot(
+            slot,
+            location,
+            speed,
+            attempt,
+            claim_only,
+            adapter_only,
+            &mut memory,
+        );
         if matches!(done, Ok(Described::Unused | Described::Switched) | Err(_)) {
             let code = self.code;
-            if self.command(0, TRB_DISABLE_SLOT << 10 | slot << 24).is_some() {
+            let adapter_owned = self.adapter.devices.iter().flatten().any(|device| device.slot == slot);
+            if !adapter_owned && self.command(0, TRB_DISABLE_SLOT << 10 | slot << 24).is_some() {
                 store(self.contexts, slot as usize * 8, 0u64);
                 memory.free();
-                if let Some(device) = self.avm.take() {
-                    device.free();
+                if self.avm.as_ref().is_some_and(|device| device.slot == slot) {
+                    if let Some(device) = self.avm.take() {
+                        device.free();
+                    }
                 }
             }
             self.code = code;
         }
-        done.map(|done| done == Described::Switched)
+        let result = done.map(|done| done == Described::Switched);
+        self.enumeration_depth -= 1;
+        result
     }
 
     fn describe_slot(
         &mut self,
         slot: u32,
-        port: u32,
+        location: AdapterLocation,
         speed: u32,
         attempt: u32,
         claim_only: bool,
+        adapter_only: bool,
         memory: &mut SlotMemory,
     ) -> Result<Described, &'static str> {
         const MEMORY: &str = "no memory";
+        let port = location.root_port;
+        if !self.adapter_location_valid(location) {
+            return Err("parent hub");
+        }
         memory.input = page().ok_or(MEMORY)?;
         memory.output = page().ok_or(MEMORY)?;
         memory.buffer = page().ok_or(MEMORY)?;
@@ -671,7 +732,26 @@ impl Controller {
         // Add the slot context and the control endpoint.
         store(input, 4, 3u32);
         let slot_context = self.context_size;
-        store(input, slot_context, speed << 20 | 1 << 27);
+        let mut slot_info = speed << 20 | adapter::xhci_route(location.route) | 1 << 27;
+        if let Some((parent, parent_port)) = location.parent {
+            let parent_slot = self
+                .adapter
+                .device(parent)
+                .filter(|device| !device.retiring)
+                .ok_or("parent hub")?
+                .slot;
+            if matches!(speed, 1 | 2) && location.parent_speed == 3 {
+                if location.parent_multi {
+                    slot_info |= 1 << 25;
+                }
+                store(
+                    input,
+                    slot_context + 8,
+                    parent_slot | u32::from(parent_port) << 8,
+                );
+            }
+        }
+        store(input, slot_context, slot_info);
         store(input, slot_context + 4, port << 16);
         let endpoint = 2 * self.context_size;
         let mut packet = first_packet_size(speed);
@@ -724,7 +804,7 @@ impl Controller {
             Some(_) => user::wanted(vendor, product) && class != HUB_CLASS,
             None => vendor == QCA9377_VENDOR && product == QCA9377_PRODUCT,
         };
-        if claimed && self.device.is_none() {
+        if !adapter_only && claimed && self.device.is_none() {
             let device = Device::new(slot, port, speed, vendor, product);
             let done = self.claim(device, ring, core::mem::take(memory));
             match (done, owner) {
@@ -745,8 +825,11 @@ impl Controller {
                 }
             }
             Ok(Described::Kept)
-        } else if vendor == QCA9377_VENDOR && product == AVM_STORAGE_PRODUCT {
-            match self.switch_avm(slot, speed, ring, input, buffer) {
+        } else if !adapter_only
+            && vendor == QCA9377_VENDOR
+            && product == AVM_STORAGE_PRODUCT
+        {
+            match self.switch_avm(port, slot, speed, ring, input, buffer) {
                 Ok(()) => {
                     let _ = writeln!(Console, ", AVM mode switch sent");
                     Ok(Described::Switched)
@@ -756,13 +839,61 @@ impl Controller {
                     Err("AVM mode switch")
                 }
             }
-        } else if claim_only {
+        } else if claim_only && !adapter_only {
             let _ = writeln!(Console);
             Ok(Described::Unused)
         } else {
-            self.configure(port, slot, speed, ring, input, buffer);
-            let _ = writeln!(Console);
-            Ok(Described::Kept)
+            let get = |length: u16| {
+                let [low, high] = length.to_le_bytes();
+                [0x80, 6, 0, 2, 0, 0, low, high]
+            };
+            let mut descriptor_length = 0usize;
+            let legacy = if adapter_only {
+                false
+            } else if !self.control(slot, &mut ring, get(9), buffer) {
+                false
+            } else {
+                let total = u16::from_le(load::<u16>(buffer, 2)).clamp(9, 4096);
+                descriptor_length = usize::from(total);
+                if !self.control(slot, &mut ring, get(total), buffer) {
+                    descriptor_length = 0;
+                    false
+                } else {
+                    let bytes = unsafe {
+                        core::slice::from_raw_parts(pointer::<u8>(buffer, 0), usize::from(total))
+                    };
+                    find_storage(bytes, |packet| valid_packet(packet, speed)).ok().flatten().is_some()
+                        || find_boot_hids(bytes).is_ok()
+                }
+            };
+            if legacy {
+                self.configure(port, slot, speed, ring, input, buffer, descriptor_length);
+                let _ = writeln!(Console);
+                Ok(Described::Kept)
+            } else {
+                match self.adapter_enumerate(
+                    location,
+                    slot,
+                    speed,
+                    &mut ring,
+                    memory,
+                    descriptor,
+                    descriptor_length,
+                ) {
+                    Ok(handle) => {
+                        let _ = writeln!(Console, ", shared USB adapter (device {})", handle.0);
+                        Ok(Described::Kept)
+                    }
+                    Err(error) => {
+                        let _ = writeln!(Console, ", shared USB adapter failed: {error:?}");
+                        if self.adapter.devices.iter().flatten().any(|device| device.slot == slot) {
+                            Ok(Described::Kept)
+                        } else {
+                            Err("shared USB configuration")
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -806,20 +937,18 @@ impl Controller {
     }
 
     /// Configures a device that is a storage device, a keyboard or a mouse.
-    fn configure(&mut self, port: u32, slot: u32, speed: u32, mut ring: Ring, input: u64, buffer: u64) {
-        let get = |length: u16| {
-            let [low, high] = length.to_le_bytes();
-            [0x80, 6, 0, 2, 0, 0, low, high]
-        };
-        if !self.control(slot, &mut ring, get(9), buffer) {
-            return;
-        }
-        let total = u16::from_le(load::<u16>(buffer, 2)).clamp(9, 4096);
-        if !self.control(slot, &mut ring, get(total), buffer) {
-            return;
-        }
+    fn configure(
+        &mut self,
+        port: u32,
+        slot: u32,
+        speed: u32,
+        mut ring: Ring,
+        input: u64,
+        buffer: u64,
+        descriptor_length: usize,
+    ) {
         let descriptor =
-            unsafe { core::slice::from_raw_parts(pointer::<u8>(buffer, 0), usize::from(total)) };
+            unsafe { core::slice::from_raw_parts(pointer::<u8>(buffer, 0), descriptor_length) };
         if let Ok(Some(found)) = find_storage(descriptor, |packet| valid_packet(packet, speed)) {
             let done = self.set_up_disk(port, slot, speed, ring, input, found);
             let text = if done { ", storage" } else { ", cannot configure" };
@@ -853,7 +982,7 @@ impl Controller {
             let keyboard = (hid.hid == HidInterface::Keyboard).then(BootKeyboard::new);
             let length = packet;
             new[index] = Some((
-                Input { slot, endpoint, ring, buffer, length, keyboard },
+                Input { slot, port, endpoint, ring, buffer, length, keyboard },
                 hid.input,
             ));
         }
@@ -910,10 +1039,16 @@ impl Controller {
     /// Deals with a completed transfer of an input or of the storage device. True
     /// if it was input.
     fn handle(&mut self, event: Trb) -> bool {
+        if self.adapter_event(event) {
+            return false;
+        }
         if event.control >> 10 & 0x3f != TRB_TRANSFER_EVENT {
             return false;
         }
         let (slot, endpoint) = (event.control >> 24, event.control >> 16 & 0x1f);
+        if self.adapter.devices.iter().flatten().any(|device| device.slot == slot) {
+            return false;
+        }
         let (code, left) = (event.status >> 24, event.status & 0x00ff_ffff);
         if let Some(disk) = disk_index(slot).and_then(|index| self.disks[index].as_mut()) {
             if let Some((waiting, result)) = disk.waiting.as_mut() {
@@ -978,6 +1113,7 @@ impl Controller {
                 send_keys(events);
             }
         }
+        self.invalidate_adapter();
         any
     }
 
@@ -1049,6 +1185,7 @@ impl Controller {
     /// Sends the AVM storage-mode command without taking over the mounted disk.
     fn switch_avm(
         &mut self,
+        port: u32,
         slot: u32,
         speed: u32,
         mut control: Ring,
@@ -1087,6 +1224,7 @@ impl Controller {
         };
         let device = AvmDevice {
             slot,
+            port,
             control,
             numbers: [found.input, found.output],
             packets: [found.input_packet, found.output_packet],
@@ -1270,6 +1408,11 @@ impl Controller {
                 if self.device.is_some() || (self.dirty & bit != 0) != released {
                     continue;
                 }
+                if self.adapter.devices.iter().flatten().any(|device| {
+                    device.port == port
+                }) {
+                    continue;
+                }
                 let status = self.port(port);
                 if status & CONNECTED == 0 {
                     self.seen &= !bit;
@@ -1380,12 +1523,17 @@ fn open() -> Result<Controller, &'static str> {
         events: page().ok_or(no_memory)?,
         event_next: 0,
         event_cycle: CYCLE,
+        event_epoch: 0,
+        retired_events: [0; MAX_SLOTS],
         inputs: [const { None }; MAX_INPUTS],
         disks: [const { None }; MAX_SLOTS],
         device: None,
+        adapter: adapter::Adapter::new(),
         avm: None,
         seen: 0,
         dirty: 0,
+        adapter_retry: 0,
+        enumeration_depth: 0,
         port_power: capabilities & 1 << 3 != 0,
         code: 0,
     };
@@ -1477,6 +1625,18 @@ pub fn with_disk<R>(operation: impl FnOnce(&mut Host) -> R) -> Option<R> {
     let _busy = BusyGuard::new().ok()?;
     let controller = unsafe { &mut *core::ptr::addr_of_mut!(CONTROLLER) };
     controller.as_mut().map(|controller| operation(&mut Host(controller)))
+}
+
+/// Access to the shared multi-device USB host contract.
+pub fn with_adapter<R>(operation: impl FnOnce(&mut AdapterHost) -> R) -> Option<R> {
+    if !READY.load(Ordering::Acquire) {
+        return None;
+    }
+    let _busy = BusyGuard::new().ok()?;
+    let controller = unsafe { &mut *core::ptr::addr_of_mut!(CONTROLLER) };
+    controller
+        .as_mut()
+        .map(|controller| operation(&mut AdapterHost(controller)))
 }
 
 pub struct Host<'a>(&'a mut Controller);
@@ -1681,6 +1841,17 @@ pub fn report() {
     user::configure();
     match take_over() {
         Ok(disks) => {
+            let shared = with_adapter(|host| {
+                host.devices()
+                    .iter()
+                    .flatten()
+                    .filter_map(|handle| host.device_info(*handle).ok())
+                    .count()
+            })
+            .unwrap_or(0);
+            if shared != 0 {
+                let _ = writeln!(Console, "usb: {shared} device(s) on the shared adapter");
+            }
             if disks.iter().any(Option::is_some) {
                 usb_disk::mount(disks);
             }

@@ -189,6 +189,9 @@ pub struct Endpoint {
     pub transfer_type: TransferType,
     pub max_packet_size: u16,
     pub interval: u8,
+    /// USB 3 endpoint companion fields. They are absent for USB 2 endpoints.
+    pub max_burst: Option<u8>,
+    pub max_esit_payload: Option<u16>,
 }
 
 impl Endpoint {
@@ -212,7 +215,15 @@ impl Endpoint {
         if max_packet_size == 0 || max_packet_size > 1024 {
             return Err(DescriptorError::InvalidEndpoint);
         }
-        Ok(Self { number, direction, transfer_type, max_packet_size, interval })
+        Ok(Self {
+            number,
+            direction,
+            transfer_type,
+            max_packet_size,
+            interval,
+            max_burst: None,
+            max_esit_payload: None,
+        })
     }
 
     pub const fn address(self) -> u8 {
