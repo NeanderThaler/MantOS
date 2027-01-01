@@ -7,7 +7,7 @@ BUILD_DIR ?= build
 all: $(BUILD_DIR)/mantos-arm-test.bin
 
 check: $(BUILD_DIR)/mantos-arm-test.bin
-	python3 check_probe.py $<
+	python3 ../../tools/checks/arm/check_probe.py $<
 
 check-reference: check
 	@printf '%s  %s\n' ae927dd68137c63f63c83ec0666112b828cb834e6a75568071fa57261c47dd8f \

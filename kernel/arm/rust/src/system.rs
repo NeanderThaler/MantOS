@@ -31,7 +31,7 @@ use mantos_arm_smoke::screen;
 
 const RESULT_PASSED: u32 = 0x600d_0000;
 const SECOND: u64 = TICKS_PER_SECOND as u64;
-/// Set with `build.py --system --seconds`.
+/// Set with `arm_build.py --system --seconds`.
 const RUN_TICKS: u64 = match u64::from_str_radix(env!("MANTOS_RUN_SECONDS"), 10) {
     Ok(seconds) => seconds * SECOND,
     Err(_) => panic!("MANTOS_RUN_SECONDS is not a number"),

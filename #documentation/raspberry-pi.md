@@ -79,7 +79,7 @@ The operator approved creation from Linux with `mlgr_log_prepare.py create`. The
 Before a build or run, unmount p3 in Linux. Use the whole-card device to read the layout:
 
 ```sh
-sudo python3 tools/mlgr_log_prepare.py locate /dev/mmcblk0
+sudo python3 tools/misc/mlgr_log_prepare.py locate /dev/mmcblk0
 ```
 
 The output gives `first_lba`, `slots`, `marker_run_id` and `next_slot`. Build with those exact values. The image checks that p3, the file location, contiguous sectors, slot count and marker all match. It writes only the next free slot. After writing, it waits for the card and reads the slot back. It never creates files, changes FAT or directory data, or uses DMA.
@@ -88,7 +88,7 @@ After a clean unmount, mount p3 read-only and decode the file:
 
 ```sh
 sudo mount -o ro /dev/mmcblk0p3 /mnt/mantos-p3
-sudo python3 tools/mlgr_slot_decode.py /mnt/mantos-p3/MANTOS.LOG
+sudo python3 tools/misc/mlgr_slot_decode.py /mnt/mantos-p3/MANTOS.LOG
 sudo umount /mnt/mantos-p3
 ```
 
@@ -104,19 +104,19 @@ All commands here are examples. They do not authorize a board run. Build in WSL 
 2. Build the candidate offline. Run its ARM tests, QEMU checks and host tool tests. Use card and device-tree copies from the board when the check supports them.
 3. Record the image size, full SHA-256, run ID and log layout. Never rename an image to match a launcher pin.
 4. Check the Linux model, mounts, kernel, services, boot ID, `tryboot=0` and no pending kexec image. Compare all seven Linux boot files with independently trusted hashes: `kernel.img`, `initramfs`, `config.txt`, `cmdline.txt`, `kernelpi.img`, `cmdprobe.txt` and `tryboot.txt`.
-5. Run the read-only [preflight](../tools/pi_preflight.py). Supply the local firmware snapshot, a separate candidate and independently supplied hashes. `unavailable` is valid only for a confirmed absent vendor interface. A passing check cannot authorize boot.
+5. Run the read-only [preflight](../tools/pi/pi_preflight.py). Supply the local firmware snapshot, a separate candidate and independently supplied hashes. `unavailable` is valid only for a confirmed absent vendor interface. A passing check cannot authorize boot.
 
 Run the offline tool tests without contacting the Pi:
 
 ```sh
-python3 -m unittest discover -s tools -p 'pi_*_test.py'
-python3 tools/mlgr_log_prepare_test.py
-python3 tools/mlgr_slot_decode_test.py
+python3 -m unittest discover -s tools/pi -p 'pi_*_test.py'
+python3 tools/misc/mlgr_log_prepare_test.py
+python3 tools/misc/mlgr_slot_decode_test.py
 ```
 
 ### 2. Staging
 
-Use a private root-owned bundle on the Pi with [pi_launch.py](../tools/pi_launch.py), [pi_preflight.py](../tools/pi_preflight.py), [pi_trial.py](../tools/pi_trial.py) and the exact image. Verify all four hashes. Run with `/usr/bin/python3 -EsB`.
+Use a private root-owned bundle on the Pi with [pi_launch.py](../tools/pi/pi_launch.py), [pi_preflight.py](../tools/pi/pi_preflight.py), [pi_trial.py](../tools/pi/pi_trial.py) and the exact image. Verify all four hashes. Run with `/usr/bin/python3 -EsB`.
 
 The launcher is dry-run by default. `status` only reads. `stage` writes and verifies only the alternate configuration and temporary files. It requires `--apply --boot-id CURRENT_BOOT_ID`. It refuses unexpected paths, symlinks and changed baselines. `pi_trial.py` saves the Linux alternate as `mt3b.bak`, stages `mt3b.img` and `mt3b.new`, syncs and verifies them, then switches `tryboot.txt`.
 

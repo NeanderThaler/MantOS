@@ -5,7 +5,7 @@
 a20_enable:
     xor ax, ax
     mov ds, ax
-%ifdef TEST_A20_OFF         ; only for tools/pc_boot_qemu_test.py
+%ifdef TEST_A20_OFF         ; only for tools/qemu/pc_boot_qemu_test.py
     in al, 0x92
     and al, 0xfc
     out 0x92, al
