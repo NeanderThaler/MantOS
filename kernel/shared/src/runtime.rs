@@ -1967,6 +1967,7 @@ pub(crate) mod tests {
             }
             STACK.with(|stack| {
                 let stack = &mut *stack.borrow_mut();
+                stack.prepare(|| None, || Self::now(), || Self::clock_us());
                 let result = operation(stack);
                 while let Some(frame) = stack.frame_to_send().map(<[u8]>::to_vec) {
                     stack.frame_sent();
