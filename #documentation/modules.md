@@ -13,6 +13,8 @@ modules:
 
 Without this file there are no modules. A malformed file is logged and ignored. Programs are read from `/MantOS/kernel/current/NAME` and `/MantOS/kernel/fallback/NAME`. A fallback is copied into allocator-owned kernel pages at boot, once, so recovery does not need the disk. If only one version exists, that version is used.
 
+`mantos_sdk::module::reload()` reloads this file through syscall 82 operation 4. A null or empty path selects `/MantOS/conf/modules.yml`; the only accepted nonempty path is exactly `/MantOS/conf/modules.yml`. Every other path is rejected with `Error::InvalidArgument` before the file is read. The complete candidate must contain one `modules` list and pass the same name, duplicate and size checks as boot. A failed reload leaves the manager and processes unchanged. A valid reload starts added modules, stops removed modules, and keeps the process, state, deadlines and cached fallback of unchanged entries. It does not rewrite current or fallback files.
+
 ## Writing a module
 
 Use `mantos_sdk::service::Service::register_module("name")` instead of `Service::register`. The helper registers the service and reports ready. In the receive loop, use a finite timeout and call `service.alive()` after timeouts and requests. The test program in [`programs/testmodule`](programs/testmodule.md) answers `version` with `current` or `fallback`; its `crash`, `hang`, and `end` requests exercise recovery. The module name `never-ready` demonstrates a start that never becomes ready.
@@ -42,7 +44,7 @@ The test module answers `usb-open`, `usb-control`, `usb-send`, `usb-listen`, `us
 
 A crash, fault, end, missing readiness, or missing heartbeat ends the process and starts its fallback. Three failures within 60 seconds leave the module off. The manager has no dedicated thread: the PC kernel shell and the ARM system loop poll deadlines and bound their own waits. Scheduler holds keep manager state consistent while allowing clock and driver interrupts; they never sleep or end the held thread. Disk reads and program loading use the same interrupt-on hold mechanism as `runtime::start`.
 
-A module cannot stop or replace itself through `module control`; those requests return `Busy`. Ordinary programs cannot register a name configured in `modules.yml`.
+A module cannot stop, replace or remove itself through `module control`; those requests return `Busy`. Ordinary programs cannot register a name configured in `modules.yml`.
 
 The PC and the emulated Pi test image include `test-module`. The normal Pi image does not include the test files.
 
