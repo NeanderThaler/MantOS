@@ -31,6 +31,8 @@ use super::sdmmc::WritableSdCard;
 use super::{mct, Mmio};
 #[cfg(not(mantos_tab_disk_programs))]
 use super::ram_console;
+#[cfg(not(mantos_tab_disk_programs))]
+use super::reload;
 use crate::console::Console;
 use crate::interrupts::{interrupt_restore, interrupt_save};
 use crate::platform;
@@ -592,13 +594,15 @@ unsafe fn open_kernel_files(volume: &mut Volume<LogOnly<Reported>>) -> Option<[R
     Some(*files)
 }
 
-/// Why a kernel was not written to the card.
+/// Why a kernel operation on the card failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotInstalled {
     /// There is no card, or the files were not prepared.
     NoFiles,
     /// Writing or reading back failed.
     Card,
+    /// There is no previous kernel to restore.
+    NoPrevious,
 }
 
 /// Writes the kernel image in the first `length` bytes of `stage` to the card as
@@ -610,9 +614,9 @@ pub fn install_kernel(stage: &mut [u8], length: usize) -> Result<(), NotInstalle
     let result = with(|storage| {
         let files = storage.kernel.as_ref().ok_or(NotInstalled::NoFiles)?;
         let mut store = CardFiles::new(storage.volume.device_mut(), files, feed_watchdog);
-        let written = kernel_store::install(&mut store, &stage[..length])
-            && kernel_store::check_trial(&mut store, stage);
-        written.then_some(()).ok_or(NotInstalled::Card)
+        kernel_store::install(&mut store, stage, length)
+            .then_some(())
+            .ok_or(NotInstalled::Card)
     })
     .unwrap_or(Err(NotInstalled::NoFiles));
     say!(
@@ -694,8 +698,34 @@ pub fn flash_image(
     result
 }
 
+#[cfg(not(mantos_tab_disk_programs))]
+/// Restores the previous kernel after validating its digest and tablet
+/// container. The state is changed only after both checks succeed.
+pub fn rollback_kernel(stage: &mut [u8]) -> Result<(), NotInstalled> {
+    let began = micros();
+    let result = with(|storage| {
+        let files = storage.kernel.as_ref().ok_or(NotInstalled::NoFiles)?;
+        let mut store = CardFiles::new(storage.volume.device_mut(), files, feed_watchdog);
+        kernel_store::rollback(&mut store, stage, |image| reload::check(image, None).is_ok())
+        .map_err(|error| match error {
+            kernel_store::RollbackError::NoPrevious => NotInstalled::NoPrevious,
+            kernel_store::RollbackError::Card => NotInstalled::Card,
+        })
+    })
+    .unwrap_or(Err(NotInstalled::NoFiles));
+    say!(
+        "Card: kernel rollback: {result:?} after {} ms",
+        micros().wrapping_sub(began) / 1000
+    );
+    result
+}
+
 #[cfg(mantos_tab_disk_programs)]
 pub fn install_kernel(_: &mut [u8], _: usize) -> Result<(), NotInstalled> {
+    Err(NotInstalled::NoFiles)
+}
+#[cfg(mantos_tab_disk_programs)]
+pub fn rollback_kernel(_: &mut [u8]) -> Result<(), NotInstalled> {
     Err(NotInstalled::NoFiles)
 }
 
@@ -719,21 +749,25 @@ pub fn load_kernel(stage: &mut [u8]) -> Option<kernel_store::Chosen> {
 
 /// Keeps the kernel on the card which is on trial.
 #[cfg(not(mantos_tab_disk_programs))]
-pub fn confirm_kernel() {
+pub fn confirm_kernel() -> bool {
     let confirmed = with(|storage| {
         let files = storage.kernel.as_ref()?;
         let mut store = CardFiles::new(storage.volume.device_mut(), files, feed_watchdog);
         Some(kernel_store::confirm(&mut store))
     });
-    if confirmed == Some(Some(true)) {
+    let confirmed = confirmed == Some(Some(true));
+    if confirmed {
         say!("Card: the kernel is confirmed");
     } else {
         say!("Card: the kernel could not be confirmed");
     }
+    confirmed
 }
 
 #[cfg(mantos_tab_disk_programs)]
-pub fn confirm_kernel() {}
+pub fn confirm_kernel() -> bool {
+    false
+}
 
 /// Mounts the disposable fixture with writes disabled at both mount and block
 /// layers. The public mount traversal is the tablet-side equivalent of
@@ -749,10 +783,11 @@ fn mount_read_only(files: &'static mut dyn FileSystem) {
 }
 
 /// Reads the card and mounts it at `/sd`. Says what it found.
+/// `use_prepared_files` also opens the card's log and kernel slot files.
 ///
 /// # Safety
 /// Call once, before the first thread runs, with memory protection on.
-pub unsafe fn start() {
+pub unsafe fn start(use_prepared_files: bool) {
     let began = micros();
     let Some(card) = identify() else {
         return;
@@ -786,10 +821,20 @@ pub unsafe fn start() {
     show_directory(&mut volume, "mantos");
     show_directory(&mut volume, "mantos/bin");
     #[cfg(not(mantos_tab_disk_programs))]
-    let log = open_log(&mut volume);
-    // SAFETY: The caller calls this function once, before the first thread.
+    let log = if use_prepared_files {
+        open_log(&mut volume)
+    } else {
+        None
+    };
     #[cfg(not(mantos_tab_disk_programs))]
-    let kernel = unsafe { open_kernel_files(&mut volume) };
+    let kernel = if use_prepared_files {
+        // SAFETY: The caller calls this function once, before the first thread.
+        unsafe { open_kernel_files(&mut volume) }
+    } else {
+        None
+    };
+    #[cfg(mantos_tab_disk_programs)]
+    let _ = use_prepared_files;
     #[cfg(mantos_tab_disk_programs)]
     let log = None;
     #[cfg(mantos_tab_disk_programs)]

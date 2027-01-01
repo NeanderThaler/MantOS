@@ -993,3 +993,13 @@ text_status_ok:      .asciz " EMMC CMD13 ready (not a sector read)"
 .endif
 
 .balign 4
+.if KERNEL
+.section .text.mantos_tab_run_id, "ax"
+.global mantos_tab_run_id
+.type mantos_tab_run_id, %function
+mantos_tab_run_id:
+    ldr     r0, =RUN_ID
+    bx      lr
+.ltorg
+.size mantos_tab_run_id, . - mantos_tab_run_id
+.endif

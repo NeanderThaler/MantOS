@@ -71,11 +71,7 @@ Workers report honestly most of the time, but not always completely. Trust the c
 5. Push only your own branch, never with force, and never directly to `master`.
 6. Tick what is done in the issue, and only what was really tested. Write measured numbers and limits into it.
 
-Commits end with:
-
-```text
-Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
-```
+Commit messages and pull request descriptions carry no `Co-authored-by` or "Generated with" lines for Copilot, Claude or other AI tools, whatever the tool suggests.
 
 ## 5. Prove it on the board
 

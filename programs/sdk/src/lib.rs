@@ -161,6 +161,8 @@ const SYS_CURRENT_DIR: u64 = 104;
 const SYS_SET_CURRENT_DIR: u64 = 105;
 const SYS_KERNEL_INSTALL: u64 = 95;
 const SYS_KERNEL_RELOAD: u64 = 96;
+const SYS_KERNEL_ROLLBACK: u64 = 97;
+const SYS_KERNEL_VERSION: u64 = 98;
 const SYS_BATTERY: u64 = 100;
 const SYS_FS_RENAME: u64 = 106;
 const SYS_FS_SET_LENGTH: u64 = 107;
@@ -1593,6 +1595,20 @@ pub fn kernel_usb(target: &str, source: Option<&str>, size: u32, sha256: &[u8; 3
     expected[4..].copy_from_slice(sha256);
     let source = source.map_or(ZERO, |_| pointer(source_path.as_ptr()));
     signed_result(syscall3(SYS_KERNEL_USB, pointer(target_path.as_ptr()), source, pointer(expected.as_ptr())))
+}
+
+/// Makes the previous tablet card kernel the selection for the next recovery boot.
+/// Returns 0 on success, -1 on unsupported systems, -2 without a previous kernel,
+/// -3 if validation or card I/O failed, or -7 without the prepared files.
+pub fn kernel_rollback() -> i64 {
+    signed_result(syscall1(SYS_KERNEL_ROLLBACK, ZERO))
+}
+
+/// Returns the running tablet kernel's build ID, not the card's selected image.
+pub fn kernel_version() -> Option<u32> {
+    let mut bytes = [0u8; 4];
+    (signed_result(syscall1(SYS_KERNEL_VERSION, mut_pointer(bytes.as_mut_ptr()))) == 0)
+        .then(|| u32::from_le_bytes(bytes))
 }
 
 /// Starts the tablet kernel image at `path` without a reset, if it has the

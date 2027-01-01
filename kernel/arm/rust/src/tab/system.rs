@@ -411,8 +411,7 @@ unsafe fn start_from_card() {
 fn confirm_card_kernel() {
     use mantos_arm_smoke::tab::reload::{self, Source};
 
-    if reload::is_trial() && reload::source() == Source::CardTrial {
-        storage::confirm_kernel();
+    if reload::is_trial() && reload::source() == Source::CardTrial && storage::confirm_kernel() {
         reload::set_source(Source::Card);
     }
 }
@@ -548,7 +547,8 @@ fn run() -> Result<(), Stage> {
             if second == 5 {
                 crash_if_asked();
             }
-            if second == 6 {
+            // The internal default runtime starts nothing from the card.
+            if second == 6 && !cfg!(feature = "emmc-default-runtime") {
                 storage::start_program();
             }
             // Without Wi-Fi, running for a minute has to do.
@@ -691,9 +691,13 @@ pub extern "C" fn mantos_arm_entry(atags: usize) -> ! {
         network::configure(wireless::NETWORK, Some(wireless::mac()));
         interrupts::initialize();
         // Before any thread, which may use the power chip as well.
+        // The internal default runtime only mounts the card; the temporary
+        // runtime trial leaves it alone.
+        if !cfg!(feature = "emmc-runtime-trial-payload") {
+            storage::start(!cfg!(feature = "emmc-default-runtime"));
+        }
+        #[cfg(not(mantos_tab_disk_programs))]
         if !cfg!(any(feature = "emmc-default-runtime", feature = "emmc-runtime-trial-payload")) {
-            storage::start();
-            #[cfg(not(mantos_tab_disk_programs))]
             start_from_card();
         }
         ui::power_on();

@@ -1390,10 +1390,10 @@ pub(crate) mod tests {
             &[
                 RamEntry::directory(
                     "conf",
-                    &[RamEntry::file(
-                        "modules.yml",
-                        b"modules:\n  - test-module\n",
-                    )],
+                    &[
+                        RamEntry::file("modules.yml", b"modules:\n  - test-module\n"),
+                        RamEntry::file("startup.yml", b"programs:\n  - /bin/good 7\n"),
+                    ],
                 ),
                 RamEntry::directory(
                     "kernel",
@@ -2343,6 +2343,32 @@ pub(crate) mod tests {
         set_ticks(1030);
         assert_eq!(kill_with_status::<Machine>(late, 1), Ok(()));
         assert_eq!(printed(), "");
+    }
+
+    #[test]
+    fn a_startup_command_survives_reading_other_settings() {
+        set_ticks(0);
+        set_running(None, b"");
+        set_module_files(true);
+        let mut log = String::new();
+        let mut started = 0;
+        // SAFETY: Only this test uses the startup list.
+        unsafe {
+            crate::settings::start_programs::<Machine>("programs:\n", &mut log, &mut |_, id| {
+                started = id;
+            });
+            let other = crate::settings::load::<Machine, _>(
+                "/MantOS/conf/modules.yml",
+                &mut log,
+                |_| Ok(()),
+            );
+            assert_eq!(other, Some(()));
+        }
+        assert_eq!(kill_with_status::<Machine>(started, 1), Ok(()));
+        assert_eq!(
+            printed(),
+            "/MantOS/conf/startup.yml: /bin/good 7 ended after 0.0 s with status 1\n"
+        );
     }
 
     #[test]

@@ -29,7 +29,9 @@
 | `kill <pid>` | End a program |
 | `log` | Print the retained kernel log with its stored timestamps |
 | `log -f` | Follow new kernel log text until Ctrl+C |
-| `kernel status` | Show active, fallback, candidate, and incoming kernel manifests |
+| `kernel status` | Show PC kernel manifests, or the running image's build ID on the tablet |
+| `kernel version` | Show the running tablet image's build ID |
+| `kernel rollback` | Verify and select the previous tablet card kernel for the next recovery boot |
 | `kernel install FILE` | Stage a kernel for one trial (PC and Galaxy Tab S; refused on Raspberry Pi) |
 | `sd flash FILE SERIAL CAPACITY` | Tablet only: stream a raw image to the confirmed microSD card, print SHA-256, flush and verify it; `SERIAL` accepts decimal or `0x` hexadecimal and `CAPACITY` is sectors. The old `/sd` mount is removed after any possible write; pre-write rejections leave an existing mount intact |
 | `settings [list [START]]` | List all [settings](../settings.md#change-settings), or those whose names begin with `START` |
