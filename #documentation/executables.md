@@ -56,7 +56,7 @@ kernel mappings remain closed to the program. Anonymous memory can be mapped
 from 1 GiB to 2 GiB.
 
 The Pi system image embeds its programs in a RAM filesystem. The
-[ARM build script](../kernel/arm/rust/build.py) cross-builds the programs and
+[ARM build script](../tools/build/arm_build.py) cross-builds the programs and
 writes them into the image; see [system.rs](../kernel/arm/rust/src/system.rs)
 for the files included by that image. The ARM linker script is
 [linker_arm.ld](../programs/sdk/linker_arm.ld).
