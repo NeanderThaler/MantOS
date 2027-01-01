@@ -8,19 +8,18 @@ for a new one.
 
 import argparse
 import hashlib
-import importlib.util
 import os
 import pathlib
 import re
 import subprocess
+import sys
 import time
 import uuid
 
-_image_spec = importlib.util.spec_from_file_location(
-    "image", pathlib.Path(__file__).with_name("image.py")
-)
-image = importlib.util.module_from_spec(_image_spec)
-_image_spec.loader.exec_module(image)
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import arm_build as pi  # noqa: E402
+import common  # noqa: E402
+import image  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 HERE = ROOT / "kernel/arm/tab"
@@ -39,7 +38,7 @@ def assemble_object(obj, run, **symbols):
 
 def pack(out, name, run, elf):
     binary = out / (name + ".bin")
-    subprocess.run([PREFIX + "objcopy", "-O", "binary", elf, binary], check=True)
+    common.objcopy_binary(elf, binary, PREFIX)
     path = out / (name + ".img")
     path.write_bytes(image.pack(binary.read_bytes(), f"mantos-{run:08x}"))
     return path
@@ -57,9 +56,6 @@ def assemble(out, name, run, hang=False, emmc_snapshot=False, emmc_status_rca=0)
 def kernel_image(out, run, binary, name, emmc_lba0=False, bootstrap_plan=None, bootstrap_payload=False,
                  default_runtime=False, default_loader=False, runtime_trial=False, disk_programs=False):
     """A kernel binary of the ARM port with the tablet's drivers and the Pi's programs."""
-    spec = importlib.util.spec_from_file_location("pi_build", ROOT / "tools/build/arm_build.py")
-    pi = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(pi)
     pi.build_programs(out, "dhcp", None, None, [], tablet=True,
                       extra=("desktop", "calculator", "explorer", "notepad", "wifi", "taskmanager", "control-panel"))
     entry = out / "entry.o"
@@ -108,12 +104,8 @@ def kernel_image(out, run, binary, name, emmc_lba0=False, bootstrap_plan=None, b
         features = "emmc-runtime-trial-loader" if bootstrap else "emmc-runtime-trial-payload"
         env["MANTOS_TAB_SECONDS"] = "10"
         env["MANTOS_TAB_IDLE_SECONDS"] = "0"
-    subprocess.run([
-        "cargo", "+" + pi.NIGHTLY, "build", "--release", "--locked", "--target", TARGET,
-        "--manifest-path", RUST / "Cargo.toml", "--target-dir", target,
-        "-Zbuild-std=core",
-        "--features", features, "--bin", binary,
-    ], check=True, env=env)
+    subprocess.run([*common.arm_cargo(pi.NIGHTLY, "build", RUST / "Cargo.toml", TARGET, target),
+                    "--features", features, "--bin", binary], check=True, env=env)
     return pack(out, name, run, target / TARGET / "release" / binary)
 
 
@@ -149,14 +141,7 @@ def disk_fixture(out, hello):
 
 def network_settings(path):
     """The name of the Wi-Fi network and the WPA2 key of its password, for the kernel."""
-    values = {}
-    for line in path.read_text(encoding="utf-8-sig").splitlines():
-        key, separator, value = line.partition("=")
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-            value = value[1:-1]
-        if separator:
-            values[key.strip()] = value
+    values = common.read_env(path)
     name, password = values.get("WIFI_NAME"), values.get("WIFI_PASSWORD")
     if not name or not password:
         raise SystemExit(f"{path} needs WIFI_NAME and WIFI_PASSWORD")
@@ -224,6 +209,7 @@ def main():
                         help="with --system: try the 2D accelerator first")
     parser.add_argument("--repaint-timing", action="store_true",
                         help="with --system: measure full desktop repaints")
+    parser.add_argument("--copy-to", type=pathlib.Path, help="also copy the images to this folder")
     args = parser.parse_args()
     emmc_mode = any((
         args.emmc_snapshot_sm_t805,
@@ -318,6 +304,8 @@ def main():
                  for name, hang in (("probe", False), ("probe-hang", True))]
     for path in paths:
         print(f"{path} ({path.stat().st_size} bytes, run {args.run_id:08x})")
+    if args.copy_to:
+        common.publish(paths, args.copy_to)
 
 
 if __name__ == "__main__":

@@ -10,7 +10,6 @@ and never modified.
 
 import argparse
 import base64
-import hashlib
 import os
 from pathlib import Path
 import re
@@ -25,6 +24,8 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "misc"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "build"))
+import common
 from conformance import PROMPT, _prepare_x86_disk, _stop_process, _wait_serial
 
 # The default keyboard layout is German, where Shift+7 types a slash.
@@ -119,13 +120,8 @@ def _mcopy(disk, source, destination):
 
 
 def _password_file(directory, password):
-    salt = os.urandom(16)
-    digest = hashlib.pbkdf2_hmac("sha256", password, salt, 20000)
     path = directory / "password.yml"
-    path.write_bytes((
-        "algorithm: pbkdf2-sha256\niterations: 20000\n"
-        f"salt: {salt.hex()}\nhash: {digest.hex()}\n"
-    ).encode())
+    path.write_bytes(common.password_yml(password).encode())
     return path
 
 

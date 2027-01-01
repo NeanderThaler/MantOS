@@ -12,6 +12,9 @@ import shutil
 import subprocess
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import common  # noqa: E402
+
 
 NIGHTLY = "nightly-2026-12-01"
 TARGET = "armv6-none-eabi"
@@ -52,11 +55,8 @@ def build(directory, ethernet=False, native_log=False, write=False, sd_log=False
     if "rust-src" not in components.split():
         sys.exit(f"Install rust-src with rustup component add rust-src --toolchain {NIGHTLY}")
 
-    cargo = [
-        "cargo", "+" + NIGHTLY, "rustc", "--manifest-path", ROOT / "Cargo.toml",
-        "--locked", "--release", "--target", TARGET, "--target-dir", directory,
-        "-Zbuild-std=core", "--message-format=json-render-diagnostics",
-    ]
+    cargo = [*common.arm_cargo(NIGHTLY, "rustc", ROOT / "Cargo.toml", TARGET, directory),
+             "--message-format=json-render-diagnostics"]
     cpu = ["--", "-C", "target-cpu=arm1176jzf-s"]
     messages = output(*cargo, "--lib", *cpu)
     # Use Cargo's artifact paths, never a stale rlib from a previous toolchain.
@@ -129,7 +129,7 @@ def build(directory, ethernet=False, native_log=False, write=False, sd_log=False
     if kernel and re.search("sdhost", output(PREFIX + "nm", firmware)):
         sys.exit(f"{name} must not contain SD card code")
     image = obj.with_name(name + ".bin")
-    subprocess.run([PREFIX + "objcopy", "-O", "binary", firmware, image], check=True)
+    common.objcopy_binary(firmware, image, PREFIX)
     data = image.read_bytes()
     maximum_size = firmware_limit(kernel, native_log, sd_log)
     if not 0 < len(data) <= maximum_size:
@@ -161,15 +161,7 @@ def settings_files(address, gateway, dns, startup, test_modules=False, desktop=F
         files["desktop.yml"] = (ROOT.parents[2] / "config/desktop.yml").read_text(encoding="utf-8")
     password = os.environ.get("MANTOS_PASSWORD")
     if password is not None:
-        password_bytes = password.encode()
-        if not 8 <= len(password_bytes) <= 128:
-            raise ValueError("MANTOS_PASSWORD must contain 8 to 128 bytes")
-        salt = os.urandom(16)
-        digest = hashlib.pbkdf2_hmac("sha256", password_bytes, salt, 20000)
-        files["password.yml"] = (
-            "algorithm: pbkdf2-sha256\niterations: 20000\n"
-            f"salt: {salt.hex()}\nhash: {digest.hex()}\n"
-        )
+        files["password.yml"] = common.password_yml(password)
     tunnel = os.environ.get("MANTOS_TUNNEL")
     if tunnel:
         key = os.environ.get("MANTOS_TUNNEL_KEY")
@@ -187,11 +179,9 @@ def build_large_program(directory, name):
     script = ROOT.parents[2] / "programs/sdk/linker_arm_large.ld"
     flags = ["-Ctarget-cpu=arm1176jzf-s", "-Crelocation-model=static", f"-Clink-arg=-T{script}",
              "-Clink-arg=-zmax-page-size=4096"]
-    subprocess.run([
-        "cargo", "+" + NIGHTLY, "build", "--release", "--locked", "--target", TARGET,
-        "--manifest-path", ROOT.parents[2] / "programs" / name / "Cargo.toml",
-        "--target-dir", directory / "program-build", "-Zbuild-std=core",
-    ], check=True, env=os.environ | {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags),
+    subprocess.run(common.arm_cargo(
+        NIGHTLY, "build", ROOT.parents[2] / "programs" / name / "Cargo.toml", TARGET,
+        directory / "program-build"), check=True, env=os.environ | {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags),
                                      "CARGO_PROFILE_RELEASE_STRIP": "true"})
     return directory / "program-build" / TARGET / "release" / name
 
@@ -283,21 +273,17 @@ def build_programs(directory, address, gateway, dns, startup, test_modules=False
             if name == "webserver" and tablet:
                 features = ["--features", "tablet"]
             build_std = "core,alloc" if name in ("notepad", "worker", "taskmanager") else "core"
-            subprocess.run([
-                "cargo", "+" + NIGHTLY, "build", "--release", "--locked", "--target", TARGET,
-                "--manifest-path", ROOT.parents[2] / "programs" / name / "Cargo.toml",
-                "--target-dir", directory / "program-build", "-Zbuild-std=" + build_std, *features,
-            ], check=True, env=environment)
+            subprocess.run([*common.arm_cargo(
+                NIGHTLY, "build", ROOT.parents[2] / "programs" / name / "Cargo.toml", TARGET,
+                directory / "program-build", build_std), *features], check=True, env=environment)
             artifact = directory / "program-build" / TARGET / "release" / name
         update(programs / name, artifact.read_bytes())
     if test_modules:
         fallback_env = environment.copy()
-        subprocess.run([
-            "cargo", "+" + NIGHTLY, "build", "--release", "--locked", "--target", TARGET,
-            "--manifest-path", ROOT.parents[2] / "programs/testmodule/Cargo.toml",
-            "--target-dir", directory / "program-build-fallback", "-Zbuild-std=core",
-            "--features", "fallback",
-        ], check=True, env=fallback_env)
+        subprocess.run([*common.arm_cargo(
+            NIGHTLY, "build", ROOT.parents[2] / "programs/testmodule/Cargo.toml", TARGET,
+            directory / "program-build-fallback"), "--features", "fallback"],
+            check=True, env=fallback_env)
         update(programs / "testmodule-fallback",
                (directory / "program-build-fallback" / TARGET / "release/testmodule").read_bytes())
         update(programs / "testmodule-current", (programs / "testmodule").read_bytes())
@@ -417,6 +403,7 @@ if __name__ == "__main__":
     parser.add_argument("--peer-ip", type=ipaddress.IPv4Address)
     parser.add_argument("--peer-mac")
     parser.add_argument("--run-id", type=int)
+    parser.add_argument("--copy-to", type=Path, help="also copy the image and its symbols to this folder")
     args = parser.parse_args()
     if args.ethernet + args.native_log + args.display + args.selftest + args.system + args.desktop > 1:
         parser.error("choose only one of --ethernet, --native-log, --display, --selftest, --system and --desktop")
@@ -487,8 +474,7 @@ if __name__ == "__main__":
         config = ethernet_config(args, parser)
         directory.mkdir(parents=True, exist_ok=True)
         config_path = directory / "network.bin"
-        if not config_path.exists() or config_path.read_bytes() != config:
-            config_path.write_bytes(config)
+        update(config_path, config)
         os.environ["MANTOS_ETH_CONFIG"] = str(config_path)
     if args.native_log or args.sd_log:
         if args.native_log:
@@ -496,8 +482,7 @@ if __name__ == "__main__":
         config = native_log_config(args, parser)
         directory.mkdir(parents=True, exist_ok=True)
         config_path = directory / "log-config.bin"
-        if not config_path.exists() or config_path.read_bytes() != config:
-            config_path.write_bytes(config)
+        update(config_path, config)
         os.environ["MANTOS_LOG_CONFIG"] = str(config_path)
     try:
         linked, firmware, image = build(directory, args.ethernet, args.native_log, args.write,
@@ -516,5 +501,7 @@ if __name__ == "__main__":
                 check = "check_ethernet.py" if args.ethernet else "check_probe.py"
                 subprocess.run([sys.executable, CHECKS / check, image,
                                 "--kernel-elf", firmware], check=True)
+        if args.copy_to:
+            common.publish([image, firmware], args.copy_to)
     except subprocess.CalledProcessError as exc:
         sys.exit(str(exc))

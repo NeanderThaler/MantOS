@@ -46,6 +46,14 @@ tools/     Tests, image tools and tools for the board
 
 ## Building and running
 
+`tools/build.py` builds the image of one machine into `builds/`, with the password from `MANTOS_PASSWORD` in `.env`. From Windows (`py`) it runs in WSL:
+
+```sh
+python3 tools/build.py pc        # builds/pc/mantoshdd.img
+python3 tools/build.py pi        # builds/pi/system/, or --desktop, --selftest
+python3 tools/build.py tablet    # builds/tablet/, or --selftest, --probe
+```
+
 The programs are in their own repository, [MantOS-programs](https://github.com/NeanderThaler/MantOS-programs). Clone with both:
 
 ```sh

@@ -1,0 +1,51 @@
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import build  # noqa: E402
+
+
+class FrontEndTest(unittest.TestCase):
+    def test_target_and_own_options_are_separated_from_the_builder_options(self):
+        self.assertEqual(build.parse(["pi", "--no-password", "--seconds", "0"]),
+                         ("pi", None, True, ["--seconds", "0"]))
+
+    def test_pi_builds_the_system_image_unless_another_mode_is_named(self):
+        self.assertIn("--system", build.pi_command([]))
+        command = build.pi_command(["--desktop"])
+        self.assertNotIn("--system", command)
+        self.assertEqual(command[-1].name, "desktop")
+
+    def test_tablet_modes_and_private_images(self):
+        self.assertIn("--system", build.tablet_command([]))
+        self.assertNotIn("--system", build.tablet_command(["--probe"]))
+        self.assertNotIn("--probe", build.tablet_command(["--probe"]))
+        self.assertNotIn("--copy-to", build.tablet_command(["--emmc-bootstrap-sm-t805", "plan"]))
+
+    def test_password_comes_from_the_env_file_of_the_main_checkout(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, clear=True):
+            main = Path(folder, "main")
+            tree = Path(folder, "tree")
+            (main / ".git/worktrees/tree").mkdir(parents=True)
+            tree.mkdir()
+            (tree / ".git").write_text("gitdir: ../main/.git/worktrees/tree\n", encoding="utf-8")
+            (main / ".env").write_text('MANTOS_PASSWORD="test-only"\n', encoding="utf-8")
+            self.assertEqual(build.password(root=tree), "test-only")
+
+    def test_password_file_content(self):
+        content = build.common.password_yml("test-only")
+        self.assertIn("iterations: 20000\n", content)
+        self.assertNotIn("test-only", content)
+        with self.assertRaises(ValueError):
+            build.common.password_yml("short")
+
+    def test_windows_paths_are_named_for_wsl(self):
+        self.assertEqual(build.wsl_path(r"C:\a\b c"), "/mnt/c/a/b c")
+
+
+if __name__ == "__main__":
+    unittest.main()

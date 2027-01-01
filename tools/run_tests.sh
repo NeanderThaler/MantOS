@@ -198,7 +198,10 @@ run_docs() {
         tools.misc.mlgr_slot_decode_test tools.pi.pi_boot_trace_test tools.pi.pi_diagnostics_test \
         tools.pi.pi_launch_test tools.pi.pi_preflight_test tools.pi.pi_trial_test \
         tools.pi.pi_wire_test_test tools.pi.pi_native_log_test tools.qemu.qemu_network_probe_test tools.qemu.qemu_regression_test \
-        tools.select_tests_test tools.pi.pi_stick_test tools.build.qca9377_firmware_test
+        tools.select_tests_test tools.pi.pi_stick_test
+    # tools/build.py hides the folder tools/build from imports by name.
+    run_item docs/build-tools python3 -m unittest discover -s tools -p 'build_test.py'
+    run_item docs/firmware-tools python3 -m unittest discover -s tools/build -p '*_test.py'
     run_item docs/validate python3 '#documentation/validate_docs.py'
     run_item docs/viewer-tests python3 '#documentation/viewer/docs_service_test.py'
 }

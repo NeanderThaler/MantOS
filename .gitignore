@@ -7,6 +7,8 @@ mantoshdd.img
 *.bin
 *.sys
 target/
+# Finished images of tools/build.py; they may hold a password hash.
+/builds/
 # Local QCA9377 firmware is fetched and verified by tools/build/qca9377_firmware.py.
 target/qca9377-firmware/
 kernel/arm/build/
