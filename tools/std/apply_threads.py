@@ -309,7 +309,49 @@ fn enqueue_detached(mapping: usize, mapping_bytes: usize, join: usize) {
     }
 }
 
-extern "C" fn reaper_entry(_: usize) {
+#[cfg(target_arch = "x86_64")]
+core::arch::global_asm!(
+    ".text",
+    ".global mantos_std_thread_entry",
+    "mantos_std_thread_entry:",
+    "call mantos_std_thread_entry_impl",
+    "1: jmp 1b",
+    ".global mantos_std_reaper_entry",
+    "mantos_std_reaper_entry:",
+    "call mantos_std_reaper_entry_impl",
+    "2: jmp 2b",
+);
+
+#[cfg(target_arch = "x86_64")]
+unsafe extern "C" {
+    fn mantos_std_thread_entry();
+    fn mantos_std_reaper_entry();
+}
+
+// iretq enters with a page-aligned RSP. Each wrapper's call supplies a valid
+// return address and the eight-byte offset required by the x86-64 ABI.
+#[cfg(target_arch = "x86_64")]
+fn thread_start_entry() -> usize {
+    mantos_std_thread_entry as *const () as usize
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn thread_start_entry() -> usize {
+    mantos_std_thread_entry_impl as *const () as usize
+}
+
+#[cfg(target_arch = "x86_64")]
+fn reaper_start_entry() -> usize {
+    mantos_std_reaper_entry as *const () as usize
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn reaper_start_entry() -> usize {
+    mantos_std_reaper_entry_impl as *const () as usize
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn mantos_std_reaper_entry_impl(_: usize) {
     loop {
         while REAPER_STATE.load(Ordering::Acquire) == 0
             && DETACHED_HEAD.load(Ordering::Acquire) == DETACHED_TAIL.load(Ordering::Acquire)
@@ -367,7 +409,7 @@ fn start_reaper() {
         }
     }
     let start = Start {
-        entry: reaper_entry as *const () as usize,
+        entry: reaper_start_entry(),
         stack_top: stack + stack_bytes,
         argument: 0,
         thread_pointer: tls,
@@ -417,7 +459,7 @@ impl Thread {
             (join as *mut u32).write(1);
         }
         let start = Start {
-            entry: thread_entry as *const () as usize,
+            entry: thread_start_entry(),
             stack_top: stack + stack_bytes,
             argument: call as usize,
             thread_pointer: tls,
@@ -464,7 +506,8 @@ impl Drop for Thread {
     }
 }
 
-extern "C" fn thread_entry(address: usize) {
+#[unsafe(no_mangle)]
+extern "C" fn mantos_std_thread_entry_impl(address: usize) {
     let call = address as *const Call;
     let init = unsafe { Box::from_raw((*call).init) };
     let join = unsafe { (*call).join };

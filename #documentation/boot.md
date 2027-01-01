@@ -26,14 +26,14 @@ The raw image has an MBR partition table and a FAT32 partition starting at secto
 
 Stage 1 code is limited to 446 bytes in sector 0. The partition table begins at byte 446. An eight-sector continuation immediately before the FAT32 partition is loaded at `0xC000`. The installer rejects partitions without this space. The legacy recovery slot at LBA 1 is unchanged.
 
-Use `tools/make_disk.py` for disposable images. Its `--output` must be a regular image file, never a USB stick or other block device. It has no physical-device installation mode. The supported creation and update procedure for the repository's `mantoshdd.img` is in [Building and running](../README.md#building-and-running). Tests do not write the owner's `mantoshdd.img`.
+Use `tools/misc/make_disk.py` for disposable images. Its `--output` must be a regular image file, never a USB stick or other block device. It has no physical-device installation mode. The supported creation and update procedure for the repository's `mantoshdd.img` is in [Building and running](../README.md#building-and-running). Tests do not write the owner's `mantoshdd.img`.
 
 ## Safe first boot
 
 From the repository root in WSL, create a new disposable image and start it in QEMU:
 
 ```sh
-python3 tools/make_disk.py --output target/first-boot.img
+python3 tools/misc/make_disk.py --output target/first-boot.img
 qemu-system-x86_64 -hda target/first-boot.img -serial file:serial.log
 ```
 
@@ -67,7 +67,7 @@ The continuation reads the FAT32 BPB, finds `BOOT2.SYS`, and follows its cluster
 
 ## Stage 2
 
-Stage 2 is limited to 4,096 bytes. It sets all data segments and the stack, clears the direction flag, checks A20, and collects E820 records. If A20 is off, it tries the BIOS call, keyboard controller, and port 92h. Controller waits are bounded. `tools/pc_boot_qemu_test.py` starts with A20 off once for each of the three ways.
+Stage 2 is limited to 4,096 bytes. It sets all data segments and the stack, clears the direction flag, checks A20, and collects E820 records. If A20 is off, it tries the BIOS call, keyboard controller, and port 92h. Controller waits are bounded. `tools/qemu/pc_boot_qemu_test.py` starts with A20 off once for each of the three ways.
 
 E820 accepts 20-byte and 24-byte entries. A set carry flag (that answer holds no entry) or `EBX=0` ends the list. Zero-length and short entries are skipped. At most 128 records are saved. The count is at `0x94000`; fixed 24-byte records start at `0x94004`.
 
@@ -93,4 +93,4 @@ Boot failures stop with a clear message. A bad MBR, missing extended disk calls,
 - [Stage 2](../boot/stage2/): FAT32 loader, E820, A20, and protected-mode transition.
 - [Pre-kernel](pre-kernel.md): C++ kernel-set loader and long-mode handoff.
 - [Makefile](../Makefile): boot targets and fixed-size checks.
-- [Image tools](../tools/make_disk.py): disposable image creation.
+- [Image tools](../tools/misc/make_disk.py): disposable image creation.
