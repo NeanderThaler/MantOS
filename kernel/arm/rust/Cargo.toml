@@ -75,6 +75,8 @@ usb-storage-write = []
 # Runs the disposable FAT32 persistence diagnostic in the system image.
 # Mirror the kernel console to the firmware framebuffer (system image only).
 hdmi = []
+# The separate Raspberry Pi image starts /bin/desktop on a 32-bit HDMI canvas.
+hdmi-desktop = ["hdmi"]
 
 [dependencies]
 mantos-core = { path = "../../shared" }

@@ -102,6 +102,8 @@ static FILES: [RamEntry; 5] = [
             program!("msh"),
             program!("notepad"),
             program!("explorer"),
+            program!("taskmanager"),
+            program!("control-panel"),
             program!("nslookup"),
             program!("parent"),
             program!("passwd"),

@@ -311,6 +311,18 @@ fn dispatch_inner<T: Target>(number: u64, first: u64, second: u64, third: u64) -
         SYS_TERMINAL_RESIZE => terminal_calls::resize::<T>(first, second, third) as u64,
         SYS_TERMINAL_INTERRUPT => terminal_calls::interrupt::<T>(first) as u64,
         SYS_TERMINAL_CLOSE => terminal_calls::close::<T>(first) as u64,
+        SYS_WIFI_SCAN | SYS_WIFI_CONNECT => u64::MAX,
+        SYS_WIFI_NETWORKS => 0,
+        SYS_WIFI_STATUS => {
+            let status = crate::wifi::WifiStatus::EMPTY;
+            let bytes = unsafe {
+                core::slice::from_raw_parts(
+                    core::ptr::addr_of!(status).cast::<u8>(),
+                    core::mem::size_of::<crate::wifi::WifiStatus>(),
+                )
+            };
+            if T::copy_to_user(first, bytes) { 0 } else { u64::MAX }
+        }
         _ => network_call::<T>(number, first, second, third),
     }
 }
@@ -1153,6 +1165,21 @@ mod tests {
         assert_eq!(call(SYS_ARGUMENT, 0, 5, 8), -2);
         assert_eq!(call(SYS_ARGUMENT, 1, 0, 8), -4);
         assert_eq!(call(SYS_WAIT, 1, 0, 0), -5, "a process cannot wait for itself");
+    }
+
+    #[test]
+    fn wifi_without_a_driver_reports_unavailable() {
+        set_running(None, &std::vec![0xff; size_of::<crate::wifi::WifiStatus>()]);
+        assert_eq!(call(SYS_WIFI_STATUS, 0, 0, 0), 0);
+        let output = user_memory();
+        assert_eq!(
+            u32::from_ne_bytes(output[..4].try_into().unwrap()),
+            crate::wifi::STATE_UNAVAILABLE
+        );
+        assert_eq!(call(SYS_WIFI_NETWORKS, 0, 0, 0), 0);
+        assert_eq!(call(SYS_WIFI_SCAN, 0, 0, 0), -1);
+        assert_eq!(call(SYS_WIFI_CONNECT, 0, 0, 0), -1);
+        assert_eq!(call(SYS_WIFI_STATUS, 0x1000, 0, 0), -1);
     }
 
     #[test]
