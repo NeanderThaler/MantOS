@@ -287,7 +287,7 @@ pub(super) struct Adapter {
 }
 
 impl Adapter {
-    pub(super) fn new() -> Self {
+    pub(super) const fn new() -> Self {
         Self {
             devices: [const { None }; super::MAX_SLOTS],
             transfers: [const { None }; MAX_ADAPTER_TRANSFERS],

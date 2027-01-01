@@ -481,8 +481,10 @@ struct Controller {
     /// The device whose driver is not here: the Wi-Fi stick of the kernel's
     /// driver, or the device of a module.
     device: Option<Device>,
-    /// Devices owned by the shared, multi-device host contract.
-    adapter: adapter::Adapter,
+    /// Devices owned by the shared, multi-device host contract. The records
+    /// live in static storage so opening the controller does not copy them onto
+    /// the kernel stack.
+    adapter: &'static mut adapter::Adapter,
     avm: Option<AvmDevice>,
     /// The ports whose device has been looked at.
     seen: u64,
@@ -1528,7 +1530,8 @@ fn open() -> Result<Controller, &'static str> {
         inputs: [const { None }; MAX_INPUTS],
         disks: [const { None }; MAX_SLOTS],
         device: None,
-        adapter: adapter::Adapter::new(),
+        // SAFETY: There is exactly one controller and it is initialized once.
+        adapter: unsafe { &mut *core::ptr::addr_of_mut!(ADAPTER) },
         avm: None,
         seen: 0,
         dirty: 0,
@@ -1574,6 +1577,7 @@ fn open() -> Result<Controller, &'static str> {
 
 /// Set once the inputs are armed; from then on only the timer touches the controller.
 static mut CONTROLLER: Option<Controller> = None;
+static mut ADAPTER: adapter::Adapter = adapter::Adapter::new();
 static READY: AtomicBool = AtomicBool::new(false);
 
 /// Halts the controller, if it was started. It would go on using memory.
