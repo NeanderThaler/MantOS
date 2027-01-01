@@ -158,7 +158,11 @@ fn settle(controller: &mut Controller) {
 
 /// Called by the shell thread when something may have happened.
 pub fn service() {
-    if entry().is_none() || !READY.load(Ordering::Acquire) {
+    if !READY.load(Ordering::Acquire) {
+        return;
+    }
+    if entry().is_none() {
+        let _ = exclusive(|controller| controller.hotplug());
         return;
     }
     let owner = OWNER.load(Ordering::Acquire);
@@ -166,6 +170,7 @@ pub fn service() {
     if gone || with(|controller| controller.unplugged()) == Ok(true) {
         let _ = exclusive(settle);
     }
+    let _ = exclusive(|controller| controller.hotplug());
 }
 
 fn open(pid: u32, request: &UsbRequest) -> Result<i64, i64> {
