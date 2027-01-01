@@ -120,9 +120,11 @@ The expected result is `Program ended with status 91`. The library performs `f64
 
 With `--std --float-thread`, the checker also compiles and links
 [the threaded probe](../tools/rustc_float_thread.rs). Parent and child threads keep different
-values in XMM0 across syscall 16 (`SYS_YIELD`) and verify them after the switch. A small NASM
-helper performs the syscall because Cranelift’s global-assembly path is unsupported on MantOS.
-The expected output is `float thread ok`. The x86-64 kernel enables FXSR and saves/restores a per-thread
+values in XMM0 across syscall 16 (`SYS_YIELD`) and verify them after the switch. Each thread also
+changes `MXCSR` and the x87 control word in a destructor during `catch_unwind`; the probe verifies
+that unwinding restores its original FP control state. A small NASM helper performs the syscall and
+FP control accesses because Cranelift’s global-assembly path is unsupported on MantOS. The expected
+output is `float thread ok`. The x86-64 kernel enables FXSR and saves/restores a per-thread
 512-byte FX area at context switches and first thread entry. This tests register preservation;
 it does not establish general SIMD or physical-hardware support.
 
