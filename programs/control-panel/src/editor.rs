@@ -169,9 +169,6 @@ impl Editor {
     fn set_enabled(&mut self, enabled: bool) {
         let enabled = enabled && self.visible;
         self.combo.set_enabled(enabled);
-        if enabled {
-            let _ = self.combo.select(self.selected);
-        }
         self.save.set_enabled(enabled);
         let count = self.choice_count();
         for (index, choice) in self.choices.iter_mut().enumerate() {

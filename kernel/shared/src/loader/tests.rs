@@ -548,3 +548,131 @@ fn a_program_file_must_exist_and_fit() {
         [ERROR_NOT_FOUND, ERROR_NO_MEMORY, ERROR_INVALID]
     );
 }
+
+struct FailingFiles(FileError);
+
+impl FileSystem for FailingFiles {
+    fn list(&mut self, _: &str, _: &mut dyn FnMut(&[u8], bool)) -> bool {
+        false
+    }
+    fn read(&mut self, _: &str, _: &mut [u8]) -> Option<usize> {
+        None
+    }
+    fn read_range(&mut self, _: &str, _: u64, _: &mut [u8]) -> Option<usize> {
+        None
+    }
+    fn write(&mut self, _: &str, _: &[u8]) -> bool {
+        false
+    }
+    fn is_file(&mut self, _: &str) -> bool {
+        false
+    }
+    fn is_directory(&mut self, _: &str) -> bool {
+        false
+    }
+    fn file_size_result(&mut self, _: &str) -> Result<Option<u64>, FileError> {
+        Err(self.0)
+    }
+}
+
+#[test]
+fn detailed_runtime_codes_preserve_busy_and_unknown_errors() {
+    assert_eq!(DetailedLoadError::from(ERROR_INVALID), DetailedLoadError::Invalid);
+    assert_eq!(
+        DetailedLoadError::from(ERROR_NOT_FOUND),
+        DetailedLoadError::NotFound
+    );
+    assert_eq!(
+        DetailedLoadError::from(ERROR_NO_MEMORY),
+        DetailedLoadError::NoMemory
+    );
+    assert_eq!(
+        DetailedLoadError::from(ERROR_FULL),
+        DetailedLoadError::NoMemory
+    );
+    assert_eq!(
+        DetailedLoadError::from(crate::runtime::ERROR_BUSY),
+        DetailedLoadError::Code(crate::runtime::ERROR_BUSY)
+    );
+    assert_eq!(
+        DetailedLoadError::from(12_345),
+        DetailedLoadError::Code(12_345)
+    );
+}
+
+#[test]
+fn detailed_lengths_preserve_file_errors() {
+    for (error, expected) in [
+        (FileError::NotFound, DetailedLoadError::NotFound),
+        (FileError::Io, DetailedLoadError::Io),
+        (FileError::Corrupt, DetailedLoadError::Invalid),
+    ] {
+        let mut files = FailingFiles(error);
+        assert_eq!(
+            program_length_detailed::<Plain>(&mut files, "/bad"),
+            Err(expected)
+        );
+    }
+    let mut files = RamFileSystem::new(&[]);
+    assert_eq!(
+        program_length_detailed::<Plain>(&mut files, "/missing"),
+        Err(DetailedLoadError::NotFound)
+    );
+}
+
+#[test]
+fn detailed_read_errors_survive_the_parser_and_free_memory() {
+    let file = good();
+    for (error, expected) in [
+        (FileError::NotFound, DetailedLoadError::NotFound),
+        (FileError::Io, DetailedLoadError::Io),
+        (FileError::Corrupt, DetailedLoadError::Invalid),
+    ] {
+        start(usize::MAX);
+        let result = load_detailed_reader::<Plain>(
+            |offset, output| {
+                // The first segment body starts after the two program headers.
+                if offset >= 176 {
+                    return Err(error);
+                }
+                let rest = &file[offset as usize..];
+                let count = output.len().min(rest.len());
+                output[..count].copy_from_slice(&rest[..count]);
+                Ok(count)
+            },
+            file.len() as u64,
+        );
+        assert_eq!(result.err(), Some(expected));
+        assert!(machine(|machine| machine.nothing_is_left()));
+    }
+}
+
+#[test]
+fn detailed_allocation_errors_are_preserved() {
+    start(0);
+    let result = load_detailed_reader::<Plain>(|_, _| Err(FileError::Io), 1);
+    assert_eq!(result.err(), Some(DetailedLoadError::NoMemory));
+    assert!(machine(|machine| machine.nothing_is_left()));
+}
+
+#[test]
+fn detailed_corrupt_and_short_images_are_invalid() {
+    let complete = good();
+    let invalid: &[u8] = b"not an ELF";
+    for file in [invalid, &complete[..100]] {
+        start(usize::MAX);
+        let result = load_detailed_reader::<Plain>(
+            |offset, output| {
+                let Some(rest) = file.get(offset as usize..) else {
+                    return Ok(0);
+                };
+                let count = output.len().min(rest.len());
+                output[..count].copy_from_slice(&rest[..count]);
+                Ok(count)
+            },
+            file.len() as u64,
+        );
+        assert_eq!(result.err(), Some(DetailedLoadError::Invalid));
+        assert!(machine(|machine| machine.nothing_is_left()));
+    }
+}

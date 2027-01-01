@@ -28,6 +28,7 @@ This section documents the source directories in [programs/](../../programs/). T
 | `load` | Keeps the processor busy for a test | [Status display](status.md#load) |
 | `demo` | Standalone visual dynamic-memory and multitasking benchmark | [Memory Lab](demo.md) |
 | `webserver` | Static HTTP server process for the QEMU e1000 network path | [Webserver](webserver.md) |
+| `reverseproxy` | Local TLS 1.3 reverse proxy for the webserver | [Reverse proxy](reverseproxy.md) |
 | `fileserver` | Authenticated HTTP upload/download server | [Fileserver](fileserver.md) |
 | `telnetd` | Password-protected remote shell server for the QEMU e1000 network path | [Telnetd](telnetd.md) |
 | `passwd` | Set or change the system network password | [Passwd](passwd.md) |

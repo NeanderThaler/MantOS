@@ -22,6 +22,14 @@ impl<F: FileSystem> FileSystem for ReadOnly<F> {
         self.0.list_metadata(path, entry)
     }
 
+    fn list_metadata_result(
+        &mut self,
+        path: &str,
+        entry: &mut dyn FnMut(&[u8], bool, u64, u64),
+    ) -> Result<(), FileError> {
+        self.0.list_metadata_result(path, entry)
+    }
+
     fn folder_read(
         &mut self,
         path: &str,
@@ -39,8 +47,21 @@ impl<F: FileSystem> FileSystem for ReadOnly<F> {
         self.0.read_range(path, offset, output)
     }
 
+    fn read_range_result(
+        &mut self,
+        path: &str,
+        offset: u64,
+        output: &mut [u8],
+    ) -> Result<usize, FileError> {
+        self.0.read_range_result(path, offset, output)
+    }
+
     fn file_size(&mut self, path: &str) -> Option<u64> {
         self.0.file_size(path)
+    }
+
+    fn file_size_result(&mut self, path: &str) -> Result<Option<u64>, FileError> {
+        self.0.file_size_result(path)
     }
 
     fn file_time(&mut self, path: &str) -> Option<u64> {
@@ -61,6 +82,10 @@ impl<F: FileSystem> FileSystem for ReadOnly<F> {
 
     fn is_directory(&mut self, path: &str) -> bool {
         self.0.is_directory(path)
+    }
+
+    fn is_directory_result(&mut self, path: &str) -> Result<bool, FileError> {
+        self.0.is_directory_result(path)
     }
 }
 
@@ -98,6 +123,30 @@ mod tests {
         fn is_directory(&mut self, _: &str) -> bool {
             false
         }
+        fn list_metadata_result(
+            &mut self,
+            _: &str,
+            _: &mut dyn FnMut(&[u8], bool, u64, u64),
+        ) -> Result<(), FileError> {
+            Err(FileError::Corrupt)
+        }
+        fn folder_read(
+            &mut self,
+            _: &str,
+            _: &mut u64,
+            _: &mut dyn FnMut(&[u8], bool, u64, u64) -> bool,
+        ) -> Result<(usize, bool), FileError> {
+            Err(FileError::NotFound)
+        }
+        fn read_range_result(&mut self, _: &str, _: u64, _: &mut [u8]) -> Result<usize, FileError> {
+            Err(FileError::Io)
+        }
+        fn file_size_result(&mut self, _: &str) -> Result<Option<u64>, FileError> {
+            Err(FileError::InvalidPath)
+        }
+        fn is_directory_result(&mut self, _: &str) -> Result<bool, FileError> {
+            Err(FileError::NotDirectory)
+        }
     }
 
     #[test]
@@ -113,5 +162,22 @@ mod tests {
         assert!(!files.rename("a", "b"));
         assert!(!files.set_length("a", 0));
         assert_eq!(files.0 .0, 0);
+    }
+
+    #[test]
+    fn detailed_reads_keep_underlying_errors() {
+        let mut files = ReadOnly(Changeable(0));
+        assert_eq!(files.read_range_result("a", 0, &mut []), Err(FileError::Io));
+        assert_eq!(files.file_size_result("a"), Err(FileError::InvalidPath));
+        assert_eq!(
+            files.list_metadata_result("a", &mut |_, _, _, _| {}),
+            Err(FileError::Corrupt)
+        );
+        let mut cursor = 0;
+        assert_eq!(
+            files.folder_read("a", &mut cursor, &mut |_, _, _, _| true),
+            Err(FileError::NotFound)
+        );
+        assert_eq!(files.is_directory_result("a"), Err(FileError::NotDirectory));
     }
 }

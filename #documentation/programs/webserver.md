@@ -27,4 +27,6 @@ Then open <http://127.0.0.1:8080/>. The guest address remains `http://10.0.2.15/
 
 The SDK exposes nonblocking `socket`, `bind`, `listen`, `accept`, `send`, `recv`, and `close` wrappers. A would-block result is `-2`; callers should yield and retry. `accept` returns a new descriptor for each client while the listener stays open.
 
+For local TLS termination in front of this HTTP server, see the [reverse proxy guide](reverseproxy.md). The proxy forwards to the webserver's guest address; it does not change the HTTP server's port or file-serving behavior.
+
 The server handles up to four clients at once in one loop, so a slow or idle client does not hold up the others. It drops a client that makes no progress for 10 seconds. Further clients wait in the kernel's [accept queue](../syscalls.md#tcp-sockets).

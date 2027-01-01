@@ -1,9 +1,11 @@
+import importlib.util
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -145,6 +147,52 @@ esac
         )
         self.assertEqual(result.returncode, 2)
         self.assertIn("outside the repository", result.stderr)
+
+
+class FetchBuildTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location(
+            "arm_build_under_test", ROOT / "kernel/arm/rust/build.py"
+        )
+        cls.build = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.build)
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.directory = Path(self.temporary.name) / "out"
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def test_fetch_uses_std_target_and_legacy_output_path(self):
+        with mock.patch.object(self.build.subprocess, "run") as run:
+            output = self.build.build_fetch(self.directory)
+        command = run.call_args.args[0]
+        environment = run.call_args.kwargs["env"]
+        self.assertEqual(command, [
+            "bash", str(ROOT / "tools/std/https_build.sh"),
+            "armv6-unknown-mantos", "build",
+        ])
+        self.assertEqual(
+            output,
+            self.directory.resolve() / "program-build/armv6-none-eabi/release/fetch",
+        )
+        self.assertEqual(environment["MANTOS_HTTPS_OUTPUT"], str(output))
+        self.assertEqual(
+            environment["MANTOS_HTTPS_LINKER"],
+            str(ROOT / "programs/sdk/linker_arm_large.ld"),
+        )
+        self.assertNotIn("alloc", command)
+        self.assertEqual(environment["CARGO_PROFILE_RELEASE_OPT_LEVEL"], "z")
+        self.assertEqual(environment["CARGO_PROFILE_RELEASE_LTO"], "true")
+
+    def test_fetch_is_only_in_the_pi_http_trial(self):
+        with mock.patch.dict(os.environ, {"MANTOS_RTL8188CUS_HTTP_TRIAL": "1"}):
+            self.assertIn("fetch", self.build.program_names())
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertNotIn("fetch", self.build.program_names())
+            self.assertNotIn("fetch", self.build.program_names(tablet=True))
 
 
 if __name__ == "__main__":

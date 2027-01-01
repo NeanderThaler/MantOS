@@ -15,6 +15,7 @@ mkdir "$work"
 trap 'rm -rf "$work"' EXIT
 cd "$work"
 curl -fsSL "https://codeload.github.com/rust-lang/rust/tar.gz/$revision" | tar -xz --strip-components=1
+python3 "$root/tools/rustc_mantos_target.py" "$work"
 # The MantOS loader accepts static images. Use the existing buffered file path
 # rather than memmap2's unsupported non-Unix backend.
 sed -i 's/^crate-type = \["dylib"\]$/crate-type = ["rlib"]/' compiler/rustc_driver/Cargo.toml

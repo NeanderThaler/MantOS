@@ -105,6 +105,8 @@ pc_http_check() {
     --disk "$disk" --kernel kernel/x64/kernel64.bin \
     --program programs/fetch/target/x86_64-unknown-none/release/fetch \
     --mcopy mcopy --artifacts "$artifacts/pc-http"
+  emulated traceback "$artifacts/pc-http-reverseproxy" "TLS reverse proxy in QEMU" python3 tools/reverseproxy_qemu.py \
+    --disk "$disk" --kernel kernel/x64/kernel64.bin --mcopy mcopy
 }
 
 pc_checks() {
