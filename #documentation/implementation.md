@@ -99,7 +99,7 @@ runs the same script.
 
 ## Emulated CI tests
 
-`make copystuff` now calls `tools/make_disk.py` instead of mounting a disk. The
+`make copystuff` now calls `tools/misc/make_disk.py` instead of mounting a disk. The
 script creates a 64 MiB raw image with an MBR and one FAT32 partition at sector
 2048, then installs the boot stages, kernel set, programs, settings, web files,
 and wallpapers with mtools. It builds missing prerequisites with the existing

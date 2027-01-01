@@ -62,7 +62,7 @@ def decode_state(data):
 
 
 def _temporary(prefix):
-    root = Path(__file__).resolve().parents[1] / "target"
+    root = Path(__file__).resolve().parents[2] / "target"
     root.mkdir(parents=True, exist_ok=True)
     return tempfile.TemporaryDirectory(prefix=prefix, dir=root)
 

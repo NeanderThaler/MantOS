@@ -85,7 +85,7 @@ DHCP, and after 10 seconds without a lease `10.0.2.15/24`, gateway `10.0.2.2`,
 and DNS server `10.0.2.3`. A later lease replaces these settings.
 
 On the Pi the file is part of the image. The
-[system build](../kernel/arm/rust/build.py) writes it from `--address`,
+[system build](../tools/build/arm_build.py) writes it from `--address`,
 `--gateway`, and `--dns`, by default `192.168.178.36/24` with gateway and DNS
 server `192.168.178.1`.
 

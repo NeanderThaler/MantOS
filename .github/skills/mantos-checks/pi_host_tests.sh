@@ -21,7 +21,7 @@ open(sys.argv[1] + "/kernel/arm/rust/Cargo.toml", "w").write(text)
 EOF
 cd "$copy/kernel/arm/rust"
 nightly=$(rustup toolchain list | grep -o '^nightly-[0-9-]*[0-9]' | tail -1)
-chmod +x "$copy/tools/rustc_kernel_warnings.sh"
+chmod +x "$copy/tools/rustc/rustc_kernel_warnings.sh"
 env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS -u RUSTC_WRAPPER \
-    RUSTC_WORKSPACE_WRAPPER="$copy/tools/rustc_kernel_warnings.sh" \
+    RUSTC_WORKSPACE_WRAPPER="$copy/tools/rustc/rustc_kernel_warnings.sh" \
     CARGO_TARGET_DIR=$copy/../armhost-target cargo "+$nightly" test --offline --no-fail-fast -- --skip preallocated

@@ -6,7 +6,7 @@ pub const HEIGHT: i32 = 16;
 
 static TABLE: &[u8; 3072] = include_bytes!("../assets/spleen-8x16.dat");
 
-/// A 16x32 table as `tools/make_font.py` writes it, two bytes per row.
+/// A 16x32 table as `tools/misc/make_font.py` writes it, two bytes per row.
 pub type LargeFont = [u8; 12288];
 
 /// The place of a character in a table, or `None` outside printable Latin-1.

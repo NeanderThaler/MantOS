@@ -26,7 +26,7 @@ export CARGO_TARGET_DIR=$W/board/$(basename "$tree")
 board_tree=()
 [ -f "$W/pi-live.dtb" ] && board_tree=(--dtb "$W/pi-live.dtb")
 cd "$tree" || exit 1
-python3 kernel/arm/check_system.py "${board_tree[@]}" "$@" > "$out/check.txt" 2> "$out/errors.txt"
+python3 tools/checks/arm/check_system.py "${board_tree[@]}" "$@" > "$out/check.txt" 2> "$out/errors.txt"
 result=$?
 cat "$out/check.txt"
 [ $result = 0 ] || tail -30 "$out/errors.txt"
