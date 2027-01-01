@@ -140,7 +140,7 @@ The [process handlers](../kernel/shared/src/syscall.rs) copy paths and argument 
 | 80 | `SYS_INTERRUPTED` | — | Registers Ctrl+C handling on the first call. Returns `1` and clears the mark when Ctrl+C was pressed since the last call, otherwise `0`. The first unanswered Ctrl+C wakes the program; a second one ends it with status 130. |
 | 79 | `SYS_RESTART` | — | Ends MantOS and resets the machine; does not return. The PC flushes the disk and resets through the keyboard controller, with a triple fault as fallback. The Pi stops watchdog refreshes so its existing watchdog resets the board. |
 | 81 | `SYS_MODULE_STATUS` | `operation: word`, `name: in ptr` | `0=alive`, `1=ready`, `2=register`; called by the module process. Returns `0` or a negative service error. |
-| 82 | `SYS_MODULE_CONTROL` | `operation: word`, `name: in ptr`, `path: in ptr` | `1=start`, `2=stop`, `3=replace`; path is used only for replace. Returns `0` or a negative error. |
+| 82 | `SYS_MODULE_CONTROL` | `operation: word`, `name: in ptr`, `path: in ptr` | `1=start`, `2=stop`, `3=replace`, `4=reload`; replace uses `path` as the program path. Reload accepts null, empty, or exactly `/MantOS/conf/modules.yml` as its path and ignores `name`; every other path returns `Error::InvalidArgument` before reading a file. Returns `0` or a negative error. |
 | 83 | `SYS_MODULE_LIST` | `after: word`, `out: ptr`, `capacity: word` | Copies up to eight fixed-width `ModuleInfo` records after a configuration slot index; returns their count. |
 | 32 | `SYS_RUN_WITH_ARGS` | `path: ptr`, `argv: ptr`, `count: word` | Like call 14. `argv` contains up to 128 little-endian pointers, 64-bit on x86-64 and 32-bit on ARMv6; total text is at most 64 KiB. |
 | 33 | `SYS_ARGUMENT_COUNT` | — | Number of arguments supplied to this process. |
@@ -305,6 +305,8 @@ See the [webserver](programs/webserver.md), [fileserver](programs/fileserver.md)
 | No. | Name | Arguments | Result and notes |
 | ---: | --- | --- | --- |
 | 59 | `SYS_NET_INFO` | `out: ptr` | Copies a 32-byte `NetworkInfo` with the address of this machine, the state of the adapter and the frames since the start. Returns `0`, or `-4` for bad output. |
+| 153 | `SYS_NETWORK_APPLY` | `settings: ptr`, `length: word` | Parses a complete `network.yml` candidate (at most 4096 bytes) and applies it to the live shared network stack. Returns a positive confirmation token. **Warning: all existing TCP and UDP connections end immediately.** The previous complete configuration is restored after one minute unless call 154 confirms the exact token first. No settings file is written. Errors: `-1` invalid buffer, length, UTF-8 or candidate; `-2` another apply is pending (its token and deadline are unchanged); `-6` no live hardware address. |
+| 154 | `SYS_NETWORK_CONFIRM` | `token: u32` | Confirms the exact pending apply before its one-minute deadline and returns `0`. Errors: `-3` no pending apply (including a duplicate confirmation), `-4` stale or wrong token, `-5` the first confirmation at/after the deadline, including after normal polling has rolled back the candidate; the last case restores the previous configuration. Normal network polling also performs the timeout rollback. |
 
 Bind before connecting. Sending can return `-2` while the [network stack](../kernel/shared/src/net/stack.rs) resolves the next hop.
 

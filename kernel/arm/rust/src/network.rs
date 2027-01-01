@@ -21,6 +21,8 @@ static mut MAC: Option<[u8; 6]> = None;
 #[cfg(rtl8188cus_http)]
 static mut WIRED_SETTINGS: Option<NetworkConfig> = None;
 #[cfg(rtl8188cus_http)]
+static mut SYNCED_GENERATION: u64 = 0;
+#[cfg(rtl8188cus_http)]
 static WIFI_SELECTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 #[cfg(rtl8188cus_http)]
@@ -28,9 +30,29 @@ pub fn wifi_selected() -> bool {
     WIFI_SELECTED.load(core::sync::atomic::Ordering::Relaxed)
 }
 
+#[cfg(rtl8188cus_http)]
+fn sync_settings(stack: &Stack, wifi: bool, mac: Option<[u8; 6]>) {
+    let generation = stack.settings_generation();
+    // SAFETY: The network lock keeps the configuration stores stable.
+    unsafe {
+        if generation == SYNCED_GENERATION
+            || wifi
+            || mac != Some(stack.current_settings().config.mac)
+        {
+            return;
+        }
+        WIRED_SETTINGS = Some(stack.current_settings());
+        SYNCED_GENERATION = generation;
+    }
+}
+
 /// Lets a program or the network thread use the stack.
 pub fn with_stack<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
     let status = interrupt_save();
+    #[cfg(rtl8188cus_http)]
+    let wifi = wifi_selected();
+    #[cfg(rtl8188cus_http)]
+    let mac = configured_mac();
     let stack = unsafe { &mut *addr_of_mut!(STACK) };
     stack.prepare(
         crate::random::random_word,
@@ -43,6 +65,8 @@ pub fn with_stack<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
     if stack.frame_to_send().is_some() && crate::process::current_process().is_some() {
         sched::notify(mantos_core::sched::EVENT_OTHER);
     }
+    #[cfg(rtl8188cus_http)]
+    sync_settings(stack, wifi, mac);
     interrupt_restore(status);
     result
 }
@@ -74,17 +98,18 @@ pub unsafe fn configure(settings: &str, mac: Option<[u8; 6]>) {
 
 #[cfg(rtl8188cus_http)]
 pub(crate) fn select_wifi(config: Option<NetworkConfig>) {
-        with_stack(|stack| {
-            if let Some(settings) = config.or(unsafe { WIRED_SETTINGS }) {
-                stack.replace_adapter(settings);
-            } else {
-                stack.set_link(mantos_core::net::stack::Link::Down);
-            }
-            if config.is_some() {
-                stack.set_link(mantos_core::net::stack::Link::Up);
-            }
-            WIFI_SELECTED.store(config.is_some(), core::sync::atomic::Ordering::Relaxed);
+    // Switching adapters cancels a trial instead of carrying it to another MAC.
+    with_stack(|stack| stack.cancel_network_apply());
+    WIFI_SELECTED.store(config.is_some(), core::sync::atomic::Ordering::Relaxed);
+    with_stack(|stack| {
+        let settings = config.or(unsafe { WIRED_SETTINGS }).unwrap_or_else(|| {
+            NetworkConfig::fixed(mantos_core::net::stack::Config::EMPTY)
         });
+        stack.replace_adapter(settings);
+        if config.is_some() {
+            stack.set_link(mantos_core::net::stack::Link::Up);
+        }
+    });
 }
 
 /// Sleeps while other threads run.
