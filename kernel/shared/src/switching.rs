@@ -127,6 +127,12 @@ pub trait Machine: Hardware + Sized + 'static {
         space: u64,
         start: ThreadStart,
     );
+    /// Allocates target-specific state for a new thread.
+    fn init_thread_state(_registers: &mut Self::Registers) -> bool {
+        true
+    }
+    /// Releases target-specific state when a thread is reset or released.
+    fn free_thread_state(_registers: &mut Self::Registers) {}
     /// Takes over the address space of thread `to`, saves the running registers
     /// in `from` and continues with those in `next`.
     ///
@@ -198,9 +204,15 @@ unsafe fn initialize_kernel_thread<M: Machine>(thread: usize, entry: ThreadEntry
         };
         stack = block as usize;
     }
+    M::free_thread_state(&mut scheduler::<M>().context(thread).registers);
     let context = scheduler::<M>().context(thread);
     *context = Context { stack, entry: Some(entry), registers: M::NO_REGISTERS };
     M::prepare_kernel(&mut context.registers, stack);
+    if !M::init_thread_state(&mut context.registers) {
+        M::free_block(stack as *mut u8, order_for(M::STACK_BYTES));
+        *context = empty::<M>();
+        return false;
+    }
     scheduler::<M>().make_ready(thread, id);
     true
 }
@@ -231,16 +243,22 @@ fn spawn_user<M: Machine>(
         M::release_thread(process);
     }
     let order = order_for(M::STACK_BYTES);
-    let stack = make_place::<M>(thread).then(|| M::allocate_block(order)).flatten();
-    if let Some(stack) = stack {
+    let mut stack = make_place::<M>(thread).then(|| M::allocate_block(order)).flatten();
+    if let Some(block) = stack {
         assert_eq!(scheduler::<M>().state(thread), State::Empty);
-        let stack = stack as usize;
+        let stack_address = block as usize;
         let context = scheduler::<M>().context(thread);
-        *context = Context { stack, ..empty::<M>() };
-        unsafe { M::prepare_user(&mut context.registers, stack, space, start) };
-        scheduler::<M>().set_program(thread, program, program_id);
-        scheduler::<M>().make_ready(thread, id);
-        scheduler::<M>().notify(EVENT_PROCESS);
+        *context = Context { stack: stack_address, ..empty::<M>() };
+        unsafe { M::prepare_user(&mut context.registers, stack_address, space, start) };
+        if !M::init_thread_state(&mut context.registers) {
+            M::free_block(block, order);
+            *context = empty::<M>();
+            stack = None;
+        } else {
+            scheduler::<M>().set_program(thread, program, program_id);
+            scheduler::<M>().make_ready(thread, id);
+            scheduler::<M>().notify(EVENT_PROCESS);
+        }
     }
     M::interrupt_restore(saved);
     stack.is_some()
@@ -437,6 +455,7 @@ impl<M: Machine> Threads for M {
             if scheduler.state(thread) == State::Exited {
                 let stack = scheduler.context(thread).stack;
                 let used = unsafe { used_stack(stack as *const usize, M::STACK_BYTES) };
+                M::free_thread_state(&mut scheduler.context(thread).registers);
                 scheduler.release(thread, empty::<M>());
                 M::free_block(stack as *mut u8, order_for(M::STACK_BYTES));
                 return used;

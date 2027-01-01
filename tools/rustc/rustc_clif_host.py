@@ -35,7 +35,7 @@ def apply(root):
         Path("lib.rs"),
         [(
             "    match back::versioned_llvm_target(sess).parse() {",
-            "    // MantOS uses the freestanding x86_64 ELF target.\n"
+            "    // Select the x86-64 ELF ISA; MantOS target features supply the SSE2 ABI.\n"
             "    let llvm_target = back::versioned_llvm_target(sess);\n"
             "    let cranelift_target = if llvm_target.as_ref() == \"x86_64-unknown-mantos\" {\n"
             "        \"x86_64-unknown-none-elf\"\n"
