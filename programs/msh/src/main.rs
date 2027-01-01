@@ -1022,6 +1022,28 @@ fn sd_command(argument: &[u8], cwd: &[u8]) {
     sys_write_bytes(&line.text[..line.length]);
 }
 
+const PC_KERNEL_INSTALL_SUCCESS: &str = "kernel staged for one trial at next restart\n";
+const TABLET_KERNEL_INSTALL_SUCCESS: &str =
+    "kernel: written to the card. It gets one trial start at the next boot from recovery.\n";
+
+fn kernel_install_message(result: i64, arm: bool) -> Result<&'static str, &'static str> {
+    if result == 0 {
+        // The Raspberry Pi refuses every install, so ARM success is the tablet.
+        return Ok(if arm {
+            TABLET_KERNEL_INSTALL_SUCCESS
+        } else {
+            PC_KERNEL_INSTALL_SUCCESS
+        });
+    }
+    Err(match result {
+        -1 => "kernel: installation failed: this is no kernel\n",
+        -7 => "kernel: installation failed: the card has no prepared kernel files\n",
+        -5 => "kernel: installation failed: another update waits for a restart\n",
+        -6 => "kernel: installation failed: this disk is only in memory\n",
+        _ => "kernel: installation failed: disk error\n",
+    })
+}
+
 fn kernel_command(argument: &[u8], cwd: &[u8]) {
     let mut words = argument.split(|byte| *byte == b' ').filter(|word| !word.is_empty());
     match words.next() {
@@ -1047,18 +1069,9 @@ fn kernel_command(argument: &[u8], cwd: &[u8]) {
                 sys_write_error_str("kernel: invalid path\n");
                 return;
             };
-            let result = sdk::kernel_install(path);
-            if result == 0 {
-                sys_write_str("kernel staged for one trial at next restart\n");
-            } else {
-                sys_write_error_str(match result {
-                    -1 => "kernel: installation failed: this is no kernel\n",
-                    1 => "kernel: written to the card. It gets one trial start at the next boot from recovery.\n",
-                    -7 => "kernel: installation failed: the card has no prepared kernel files\n",
-                    -5 => "kernel: installation failed: another update waits for a restart\n",
-                    -6 => "kernel: installation failed: this disk is only in memory\n",
-                    _ => "kernel: installation failed: disk error\n",
-                });
+            match kernel_install_message(sdk::kernel_install(path), cfg!(target_arch = "arm")) {
+                Ok(message) => sys_write_str(message),
+                Err(message) => sys_write_error_str(message),
             }
         }
         Some(b"reload") => {
@@ -1817,7 +1830,34 @@ pub extern "C" fn app_main() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::path_text;
+    use super::{kernel_install_message, path_text};
+
+    #[test]
+    fn kernel_install_uses_the_target_success_confirmation() {
+        assert_eq!(
+            kernel_install_message(0, false),
+            Ok("kernel staged for one trial at next restart\n")
+        );
+        assert_eq!(kernel_install_message(0, true), Ok(
+            "kernel: written to the card. It gets one trial start at the next boot from recovery.\n"
+        ));
+        assert_eq!(
+            kernel_install_message(1, true),
+            Err("kernel: installation failed: disk error\n")
+        );
+    }
+
+    #[test]
+    fn kernel_install_preserves_error_messages() {
+        for result in [-1, -3, -5, -6, -7, 2] {
+            assert!(kernel_install_message(result, false).is_err());
+            assert!(kernel_install_message(result, true).is_err());
+        }
+        assert_eq!(
+            kernel_install_message(-7, true),
+            Err("kernel: installation failed: the card has no prepared kernel files\n")
+        );
+    }
 
     #[test]
     fn path_text_stops_at_the_terminator_and_rejects_invalid_utf8() {
