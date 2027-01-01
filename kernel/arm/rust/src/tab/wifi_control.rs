@@ -49,8 +49,13 @@ fn locked<R>(operation: impl FnOnce(&mut Control) -> R) -> R {
     result
 }
 
-fn available() -> bool {
-    cfg!(wifi_firmware)
+/// Reports Wi-Fi as unavailable from now on: its firmware could not be read.
+#[cfg(wifi_firmware_card)]
+pub fn disable() {
+    locked(|control| {
+        control.status.state = STATE_UNAVAILABLE;
+        control.command = Command::None;
+    });
 }
 
 fn busy(control: &Control) -> bool {
@@ -61,7 +66,7 @@ fn busy(control: &Control) -> bool {
 /// Queues a scan without waiting for the firmware.
 pub fn scan() -> u64 {
     let result = locked(|control| {
-        if !available() {
+        if control.status.state == STATE_UNAVAILABLE {
             return -1i64;
         }
         if busy(control) {
@@ -123,7 +128,7 @@ pub fn connect(address: u64) -> u64 {
         return (-1i64) as u64;
     }
     let result = locked(|control| {
-        if !available() {
+        if control.status.state == STATE_UNAVAILABLE {
             return -1i64;
         }
         if busy(control) {
