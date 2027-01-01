@@ -12,6 +12,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "tools/qemu"))
+sys.path.insert(0, str(ROOT / "tools/checks/arm"))
 from std.network import check_pc_dns  # noqa: E402
 from std import upstream  # noqa: E402
 from qemu_regression import (  # noqa: E402
