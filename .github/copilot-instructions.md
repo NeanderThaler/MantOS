@@ -11,6 +11,12 @@
 - Commit and push only when explicitly requested. The [coordinator](agents/mantos-coordinator.agent.md) has this permission for its own branches.
 - For larger work use the coordinator; it gives parts to [workers](agents/mantos-worker.agent.md) and follows issues and pull requests. The skills [mantos-checks](skills/mantos-checks/SKILL.md), [github](skills/github/SKILL.md) and [raspberry-pi](skills/raspberry-pi/SKILL.md) contain its scripts.
 
+## Programs submodule
+
+- `programs/` is the [MantOS-programs](https://github.com/NeanderThaler/MantOS-programs) repository. Run `git submodule update --init` after cloning, after `git worktree add` and after pulling or switching branches.
+- To change a program, make a branch inside `programs/`, commit and push it there, then commit the new submodule state in MantOS. A MantOS commit must never point to a commit which is not pushed.
+- Merge the pull request in MantOS-programs with a merge commit before the one in MantOS, so that the commit which MantOS points to stays on its `master`.
+
 ## Issues and pull requests
 
 - Commit messages and pull request descriptions carry no `Co-authored-by` or "Generated with" lines for Copilot, Claude or other AI tools, whatever the tool suggests.

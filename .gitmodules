@@ -1,0 +1,3 @@
+[submodule "programs"]
+	path = programs
+	url = ../MantOS-programs.git

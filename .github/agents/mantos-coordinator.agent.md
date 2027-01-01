@@ -25,6 +25,7 @@ Read these first:
    ```powershell
    git fetch origin
    git worktree add C:\Projects\MantOS-TOPIC -b feature/TOPIC origin/master
+   git -C C:\Projects\MantOS-TOPIC submodule update --init
    ```
 
    Name them after the topic. If an open pull request of the milestone already collects the work, ask its coordinator through the pull request, or base your branch on it.
@@ -34,7 +35,7 @@ Read these first:
 
 Give every part to the agent `mantos-worker` that has clear limits and its own files. Do small changes, urgent fixes and everything that needs the whole picture yourself.
 
-- One worktree and branch for each worker: `git worktree add C:\Projects\MantOS-PART -b agent/PART HEAD`. Commit your own state first, because workers start from it.
+- One worktree and branch for each worker: `git worktree add C:\Projects\MantOS-PART -b agent/PART HEAD`, then `git submodule update --init` in it. Commit your own state first, because workers start from it.
 - Start workers in the background and at the same time if their files do not overlap. Up to five have worked well.
 - The owner wants workers to run on the model `customendpoint/BMID LLM/nemochonk-nano`. Use another one only if it is not available or the owner says so.
 - Some workers end their turn with a plan instead of a result. Look at the real state of the worktree, and send them on with a clear end: the checks and the report.

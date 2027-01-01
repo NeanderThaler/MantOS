@@ -32,7 +32,7 @@ kernel/    One kernel for two machines
   shared/  Everything that does not depend on hardware
   x64/     PC: startup, page tables, drivers
   arm/     Raspberry Pi: startup, page tables, drivers, test images
-programs/  User programs and their SDK
+programs/  User programs and their SDK (git submodule)
 tools/     Tests, image tools and tools for the board
 ```
 
@@ -45,6 +45,14 @@ tools/     Tests, image tools and tools for the board
 `make copystuff` creates a missing `mantoshdd.img` without mounting it. An existing image is updated on a copy and atomically replaced; existing `/MantOS/conf` files and owner files are preserved. Change `CC`, `LD`, and `GDB` in the [Makefile](Makefile) if your toolchain is installed elsewhere.
 
 ## Building and running
+
+The programs are in their own repository, [MantOS-programs](https://github.com/NeanderThaler/MantOS-programs). Clone with both:
+
+```sh
+git clone --recurse-submodules https://github.com/NeanderThaler/MantOS.git
+```
+
+In a clone or worktree which already exists, run `git submodule update --init`, also after pulling.
 
 ```sh
 make runMant

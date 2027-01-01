@@ -50,6 +50,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          submodules: true
       - name: Install host linker
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential dosfstools mtools python3
       - name: Cache Rust downloads and toolchains
@@ -76,6 +78,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          submodules: true
       - name: Install PC build tools
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends make nasm binutils python3
       - name: Cache Rust downloads and toolchains
@@ -102,6 +106,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          submodules: true
       - name: Install Pi build tools
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential binutils binutils-arm-linux-gnueabihf g++-arm-linux-gnueabi python3
       - name: Cache Rust downloads and toolchains
@@ -144,6 +150,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          submodules: true
       - name: Install Python
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends python3 dosfstools mtools
       - name: Run documentation checks
@@ -186,6 +194,8 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         if: env.CHOSEN == 'true'
+        with:
+          submodules: true
       - name: Install emulation tools
         if: env.CHOSEN == 'true'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ${{ matrix.packages }}
