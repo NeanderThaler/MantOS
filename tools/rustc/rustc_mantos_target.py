@@ -18,11 +18,11 @@ def replace_once(text, before, after, path):
 
 
 def target_source():
-    return '''// MantOS PC with the soft-float x86-64 ABI.
+    return '''// MantOS PC with the SSE2 x86-64 ABI.
 
 use crate::spec::{
-    Arch, Cc, CodeModel, LinkerFlavor, Lld, PanicStrategy, RelocModel, RustcAbi, Target,
-    TargetMetadata, TargetOptions,
+    Arch, Cc, CodeModel, LinkerFlavor, Lld, PanicStrategy, RelocModel, Target, TargetMetadata,
+    TargetOptions,
 };
 
 pub(crate) fn target() -> Target {
@@ -46,9 +46,8 @@ pub(crate) fn target() -> Target {
             static_position_independent_executables: true,
             linker_flavor: LinkerFlavor::Gnu(Cc::No, Lld::Yes),
             linker: Some("rust-lld".into()),
-            rustc_abi: Some(RustcAbi::Softfloat),
             features:
-                "-mmx,-sse,-sse2,-sse3,-ssse3,-sse4.1,-sse4.2,-avx,-avx2,+soft-float".into(),
+                "-mmx,+sse,+sse2,-sse3,-ssse3,-sse4.1,-sse4.2,-avx,-avx2".into(),
             disable_redzone: true,
             panic_strategy: PanicStrategy::Unwind,
             relocation_model: RelocModel::Static,
@@ -89,7 +88,7 @@ def apply(root):
                     "targets that support position-independent executables must use the `pic` relocation model"
                 );
             }''',
-        '''            // MantOS uses static PIE with the soft-float x86-64 ABI.
+        '''            // MantOS uses static PIE with the SSE2 x86-64 ABI.
             if self.position_independent_executables && self.os != Os::Mantos {
                 check_eq!(
                     self.relocation_model,

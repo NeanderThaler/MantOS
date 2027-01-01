@@ -21,7 +21,7 @@ python3 "$root/tools/rustc/rustc_mantos_target.py" "$work"
 sed -i 's/^crate-type = \["dylib"\]$/crate-type = ["rlib"]/' compiler/rustc_driver/Cargo.toml
 sed -i 's/target_arch = "wasm32"/any(target_arch = "wasm32", target_os = "mantos")/g' \
     compiler/rustc_data_structures/{Cargo.toml,src/memmap.rs}
-# The soft-float PC ABI needs scalar hashing and source scanning.
+# MantOS does not support runtime x86 feature detection; use scalar fallbacks.
 sed -i -E 's/^(sha[12]) = ("[^"]+")$/\1 = { version = \2, features = ["force-soft"] }/' compiler/rustc_span/Cargo.toml
 sed -i 's/any(target_arch = "x86", target_arch = "x86_64") =>/all(not(target_os = "mantos"), any(target_arch = "x86", target_arch = "x86_64")) =>/' \
     compiler/rustc_span/src/analyze_source_file.rs
@@ -62,7 +62,7 @@ case ${1:-check} in
             python3 "$root/tools/rustc/rustc_clif.py"
             cargo +"$nightly" metadata --format-version 1 --filter-platform x86_64-unknown-linux-gnu >/dev/null
         fi
-        # LLVM 23 crashes during soft-float instruction selection for this crate at -O1.
+        # Keep metadata unoptimized to avoid a crash in the pinned LLVM build.
         action=(build --release --config profile.release.package.rustc_metadata.opt-level=0)
         export CARGO_PROFILE_RELEASE_STRIP=symbols CARGO_PROFILE_RELEASE_OPT_LEVEL=1
         export CARGO_TARGET_X86_64_UNKNOWN_MANTOS_RUSTFLAGS+=" -Clink-arg=-T$root/programs/sdk/linker_large.ld -Clink-arg=--eh-frame-hdr -Clink-arg=--no-pie -Clink-arg=-zmax-page-size=4096"

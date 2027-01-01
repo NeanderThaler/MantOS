@@ -43,6 +43,10 @@ def _sysroot_inputs(root, sysroot):
         (root / "tools" / "rustc" / "rustc_alloc.rs", "/vec.rs"),
         (root / "tools" / "rustc" / "rustc_pair_lib.rs", "/pair.rs"),
         (root / "tools" / "rustc" / "rustc_pair_main.rs", "/main.rs"),
+        (root / "tools" / "rustc" / "rustc_float_lib.rs", "/floatlib.rs"),
+        (root / "tools" / "rustc" / "rustc_float_main.rs", "/floatmain.rs"),
+        (root / "tools" / "rustc" / "rustc_float_thread.rs", "/floatthread.rs"),
+        (root / "tools" / "rustc" / "rustc_float_thread.asm", "/floatthread.asm"),
     ]
     for source, _ in auxiliary:
         if not source.is_file() or not source.stat().st_size:
@@ -160,7 +164,16 @@ def create_disk(root, program, name, output, sysroot=None, linker=None, cargo_pr
             common = (root / "tools/rustc/rustc_core.args").read_text().splitlines()
             common = [flag for flag in common if flag not in ("--emit=obj", "/hello.rs", "-o", "/hello.o")]
             if std or offline_cargo is not None:
-                _copy(image, build_runtime(root, sysroot, Path(temporary)), "/runtime.a")
+                runtime = build_runtime(root, sysroot, Path(temporary))
+                if std:
+                    float_object = Path(temporary) / "floatthread.asm.o"
+                    subprocess.run(
+                        ["nasm", "-f", "elf64", str(root / "tools/rustc/rustc_float_thread.asm"),
+                         "-o", str(float_object)],
+                        check=True,
+                    )
+                    subprocess.run(["ar", "rcs", str(runtime), str(float_object)], check=True)
+                _copy(image, runtime, "/runtime.a")
             if std:
                 _copy(image, root / "tools/rustc/rustc_std.rs", "/stdtest.rs")
                 std_flags = [flag for flag in common if flag != "-Cpanic=abort"]
@@ -168,10 +181,20 @@ def create_disk(root, program, name, output, sysroot=None, linker=None, cargo_pr
                 stdargs = Path(temporary) / "stdargs"
                 stdargs.write_bytes(("\n".join(std_flags) + "\n").encode())
                 _copy(image, stdargs, "/stdargs")
+                float_flags = [
+                    "/floatthread.rs" if flag == "/stdtest.rs"
+                    else "/floatthread-rust.o" if flag == "/stdtest.o" else flag
+                    for flag in std_flags
+                ]
+                floatargs = Path(temporary) / "floatthreadargs"
+                floatargs.write_bytes(("\n".join(float_flags) + "\n").encode())
+                _copy(image, floatargs, "/floatthreadargs")
             for filename, flags in (
                 ("vecargs", ["--emit=obj", "/vec.rs", "-o", "/vec.o"]),
                 ("libargs", ["--crate-name=pair", "--crate-type=rlib", "/pair.rs", "-o", "/libpair.rlib"]),
                 ("mainargs", ["--extern", "pair=/libpair.rlib", "--emit=obj", "/main.rs", "-o", "/main.o"]),
+                ("floatlibargs", ["--crate-name=floatlib", "--crate-type=rlib", "/floatlib.rs", "-o", "/libfloatlib.rlib"]),
+                ("floatmainargs", ["--extern", "floatlib=/libfloatlib.rlib", "--emit=obj", "/floatmain.rs", "-o", "/floatmain.o"]),
             ):
                 args = Path(temporary) / filename
                 args.write_bytes(("\n".join(common + flags) + "\n").encode())

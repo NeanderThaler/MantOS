@@ -55,6 +55,10 @@ class RustcDiskTests(unittest.TestCase):
         (tools / "rustc" / "rustc_alloc.rs").write_text("#![no_std]")
         for part in ("lib", "main"):
             (tools / "rustc" / f"rustc_pair_{part}.rs").write_text("#![no_std]")
+        for part in ("lib", "main"):
+            (tools / "rustc" / f"rustc_float_{part}.rs").write_text("#![no_std]")
+        (tools / "rustc" / "rustc_float_thread.rs").write_text("fn main() {}")
+        (tools / "rustc" / "rustc_float_thread.asm").write_text("float_yield_xmm0:")
         return self.sysroot
 
     def test_sysroot_copies_libraries_and_compiler_inputs_with_original_names(self):
@@ -79,6 +83,10 @@ class RustcDiskTests(unittest.TestCase):
             f"::/{rustc_disk.TARGET}.json", "::/hello.rs", "::/args", "::/vec.rs", "::/vecargs", "::/bin/rustc",
         })
         expected_destinations.update({"::/pair.rs", "::/main.rs", "::/libargs", "::/mainargs"})
+        expected_destinations.update({
+            "::/floatlib.rs", "::/floatmain.rs", "::/floatlibargs", "::/floatmainargs",
+            "::/floatthread.rs", "::/floatthread.asm",
+        })
         self.assertEqual({command[-1] for command in copies}, expected_destinations)
         expected_sources = {str(path.resolve()) for path in self.library_files.values()}
         expected_sources.update({
@@ -91,6 +99,12 @@ class RustcDiskTests(unittest.TestCase):
             str(self.candidate.parent / "mainargs"),
             str(self.root / "tools" / "rustc" / "rustc_pair_lib.rs"),
             str(self.root / "tools" / "rustc" / "rustc_pair_main.rs"),
+            str(self.root / "tools" / "rustc" / "rustc_float_lib.rs"),
+            str(self.root / "tools" / "rustc" / "rustc_float_main.rs"),
+            str(self.root / "tools" / "rustc" / "rustc_float_thread.rs"),
+            str(self.root / "tools" / "rustc" / "rustc_float_thread.asm"),
+            str(self.candidate.parent / "floatlibargs"),
+            str(self.candidate.parent / "floatmainargs"),
             str(self.program.resolve()),
         })
         self.assertEqual({command[-2] for command in copies}, expected_sources)
@@ -199,10 +213,13 @@ class RustcDiskTests(unittest.TestCase):
         probe.write_bytes(b"probe")
         (self.root / "tools" / "rustc" / "rustc_std.rs").write_text("fn main() {}", encoding="utf-8")
         stdargs = []
+        floatargs = []
 
         def copy(image, source, destination):
             if destination == "/stdargs":
                 stdargs.append(Path(source).read_text(encoding="utf-8"))
+            if destination == "/floatthreadargs":
+                floatargs.append(Path(source).read_text(encoding="utf-8"))
 
         with mock.patch.object(rustc_disk, "build_runtime", return_value=runtime) as build, \
                 mock.patch.object(rustc_disk.make_disk, "make_disk", side_effect=self.fake_make_disk), \
@@ -220,6 +237,9 @@ class RustcDiskTests(unittest.TestCase):
         self.assertNotIn("-Cpanic=abort", flags)
         self.assertIn("/stdtest.rs", flags)
         self.assertIn("/stdtest.o", flags)
+        self.assertEqual(len(floatargs), 1)
+        self.assertIn("/floatthread.rs", floatargs[0])
+        self.assertIn("/floatthread-rust.o", floatargs[0])
 
     def test_build_runtime_packages_the_allocator_shim_and_target_libraries(self):
         sysroot = self.make_sysroot()

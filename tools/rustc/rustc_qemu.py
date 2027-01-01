@@ -47,6 +47,11 @@ def check_std_output(output):
         raise RuntimeError("std program did not print the expected line and exit cleanly")
 
 
+def check_float_thread_output(output):
+    if b"float thread ok" not in output.splitlines() or has_abnormal_termination(output):
+        raise RuntimeError("threaded floating-point state check failed")
+
+
 def check_offline_cargo_output(output):
     if (b"Hello, MantOS!" not in output.splitlines()
             or has_abnormal_termination(output) or b"error:" in output):
@@ -74,13 +79,18 @@ def main():
     parser.add_argument("--core", action="store_true", help="compile, link and run the core example")
     parser.add_argument("--alloc", action="store_true", help="compile and run the arena-backed Vec example")
     parser.add_argument("--pair", action="store_true", help="compile and link two Rust crates")
+    parser.add_argument("--float", action="store_true", help="compile and run the floating-point ABI probe")
     parser.add_argument("--std", action="store_true", help="compile, link and run a standard library program")
+    parser.add_argument("--float-thread", action="store_true",
+                        help="check XMM state across a thread switch (requires --std)")
     parser.add_argument("--offline-cargo", action="store_true",
                         help="build and run the recursive local path-dependency fixture")
     parser.add_argument("--cargo-queries", action="store_true",
                         help="check rustc queries used by Cargo")
     args = parser.parse_args()
-    if (args.core or args.alloc or args.pair or args.std or args.offline_cargo
+    if args.float_thread and not args.std:
+        parser.error("--float-thread requires --std")
+    if (args.core or args.alloc or args.pair or args.float or args.std or args.offline_cargo
             or args.cargo_queries) and args.name != "rustc":
         parser.error("compilation checks require --name rustc")
     with tempfile.TemporaryDirectory() as directory:
@@ -102,6 +112,8 @@ def main():
                 (args.alloc, ("/bin/rustc @/vecargs", "/bin/ld /vec.o /vector"), "vector", 73),
                 (args.pair, ("/bin/rustc @/libargs", "/bin/rustc @/mainargs",
                              "/bin/ld /main.o /paired /libpair.rlib"), "paired", 87),
+                (args.float, ("/bin/rustc @/floatlibargs", "/bin/rustc @/floatmainargs",
+                              "/bin/ld /floatmain.o /floatapp /libfloatlib.rlib"), "floatapp", 91),
             ):
                 if not enabled:
                     continue
@@ -121,6 +133,15 @@ def main():
                     if has_abnormal_termination(output) or b"error:" in output:
                         raise RuntimeError(f"failed: {text}")
                 check_std_output(command(process, serial, "/stdapp"))
+            if args.float_thread:
+                for text in (
+                    "/bin/rustc @/floatthreadargs",
+                    "/bin/ld /floatthread-rust.o /floatthread /runtime.a",
+                ):
+                    output = command(process, serial, text)
+                    if has_abnormal_termination(output) or b"error:" in output:
+                        raise RuntimeError(f"failed: {text}")
+                check_float_thread_output(command(process, serial, "/floatthread"))
             if args.offline_cargo:
                 output = command(process, serial,
                                  "/bin/cargo build --offline --manifest-path /project/cargo.toml",
