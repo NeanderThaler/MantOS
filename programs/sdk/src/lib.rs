@@ -1,6 +1,6 @@
 #![no_std]
 
-#[cfg(test)]
+#[cfg(any(test, feature = "std-https"))]
 extern crate std;
 #[cfg(any(test, feature = "alloc"))]
 extern crate alloc;
@@ -146,6 +146,7 @@ const SYS_USB: u64 = 138;
 const SYS_NET_ADAPTER: u64 = 139;
 const SYS_WIFI_DRIVER: u64 = 140;
 const SYS_SATA: u64 = 149;
+const SYS_EXECUTABLE_PATH: u64 = 150;
 const SYS_RUN_CONTEXT: u64 = 101;
 const SYS_ENVIRONMENT_COUNT: u64 = 102;
 const SYS_ENVIRONMENT: u64 = 103;
@@ -261,6 +262,12 @@ mod abi;
 pub mod dns;
 #[cfg(any(test, feature = "alloc"))]
 pub mod http;
+#[cfg(feature = "std-https")]
+pub mod fetch;
+#[cfg(feature = "std-https")]
+pub mod https;
+#[cfg(feature = "std-https")]
+mod https_tls;
 pub mod service;
 pub mod module;
 pub mod tcp;
@@ -823,6 +830,20 @@ pub fn environment(index: usize, output: &mut [u8]) -> Option<usize> {
     let result = syscall3(
         SYS_ENVIRONMENT,
         from_usize(index),
+        mut_pointer(output.as_mut_ptr()),
+        from_usize(output.len()),
+    );
+    let length = length_result(result)?;
+    (length < output.len()).then_some(length)
+}
+
+/// Copies the full path used to start this process and returns its length.
+pub fn executable_path(output: &mut [u8]) -> Option<usize> {
+    if output.len() > PATH_CAPACITY || output.is_empty() {
+        return None;
+    }
+    let result = syscall2(
+        SYS_EXECUTABLE_PATH,
         mut_pointer(output.as_mut_ptr()),
         from_usize(output.len()),
     );

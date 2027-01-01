@@ -110,6 +110,7 @@ static FILES: [RamEntry; 4] = [
         &[
             program!("console"),
             program!("demo"),
+            #[cfg(rtl8188cus_http)]
             program!("fetch"),
             program!("fileserver"),
             program!("hello"),

@@ -1,6 +1,6 @@
 # MantOS user-program SDK
 
-The SDK is a shared `no_std` Rust library and a small set of build-time files for MantOS user programs. It is not installed as a separate executable. Every program in `programs/` uses its syscall wrappers, startup stub and linker script.
+The SDK is a shared `no_std` Rust library by default, with an opt-in `std-https` feature for programs that use the std adapter. It is not installed as a separate executable. Every program in `programs/` uses its syscall wrappers, startup stub and linker script.
 
 ## Components
 
@@ -14,7 +14,10 @@ The SDK is a shared `no_std` Rust library and a small set of build-time files fo
 | [abi.rs](../../programs/sdk/src/abi.rs) | C-compatible process, graphics, and mouse structures, constructors, and layout tests |
 | [audio.rs](../../programs/sdk/src/audio.rs) | Versioned PCM playback wrappers and shared audio ABI records |
 | [dns.rs](../../programs/sdk/src/dns.rs) | Allocation-free DNS query construction, answer parsing, and UDP resolution |
-| [http.rs](../../programs/sdk/src/http.rs) | URL parsing and streaming HTTP/1.0 and HTTP/1.1 responses (with `alloc`) |
+| [http.rs](../../programs/sdk/src/http.rs) | Allocation-based, nonblocking plain HTTP/1.0 and HTTP/1.1 responses |
+| [fetch.rs](../../programs/sdk/src/fetch.rs) | High-level SDK fetch API and the default 16 MiB response limit |
+| [https.rs](../../programs/sdk/src/https.rs) | Opt-in std HTTP/HTTPS GET, redirects, DNS/IPv6 selection, and the MantOS random-backend macro |
+| [https_tls.rs](../../programs/sdk/src/https_tls.rs) | rustls TLS 1.3 transport, embedded Mozilla roots, and certificate/time checks |
 | [terminal_screen.rs](../../programs/sdk/src/terminal_screen.rs) | Shared terminal text model: wrapping, cursor, UTF-8, scrolling, editing, selection, and damage tracking |
 | [entry.asm](../../programs/sdk/src/entry.asm) | Startup stub that calls `app_main()` and exits with its return value |
 | [target_arm.rs](../../programs/sdk/src/target_arm.rs) | System calls and startup code for the Raspberry Pi |
@@ -59,7 +62,13 @@ stack address, not from a cryptographic random source.
 
 The nonblocking TCP socket wrappers are `socket`, `bind`, `listen`, `accept`, `connect`, `send`, `recv`, and `close` (syscalls 25–31 and 67). `accept` returns a new descriptor for each client and leaves the listener open. `connect(fd, ip, port)` returns `-2` while connecting, `0` when connected, and named constants `CONNECT_REFUSED`, `CONNECT_TIMEOUT`, and `CONNECT_NO_ROUTE` for the failures. The `tcp::open(host, port)` helper resolves DNS names or addresses, waits with `wait_event`, and closes the descriptor on failure. The kernel does not time out idle connections; use `ticks` (100 per second since boot) for deadlines. The UDP wrappers are `udp_socket`, `udp_bind`, `udp_connect`, `udp_send`, `udp_recv`, and `udp_close` (syscalls 43–48). Bind a UDP socket before connecting it. UDP destinations use the same numeric IPv4 representation as the kernel, for example `0x0a00_0203` for `10.0.2.3`; `udp_send` uses the connected peer. UDP payloads are limited to 1472 bytes. A would-block result is `-2`; callers should yield and retry, including while ARP resolution is pending. `udp_recv` currently discards source address metadata. The [webserver](webserver.md) and [telnetd](telnetd.md) demonstrate TCP; a temporary SDK client validated a UDP DNS exchange in QEMU.
 
-`http::get(url, limit, progress)` loads an HTTP page, follows up to five redirects, and returns the response (status, reason, length) and the decoded body as a `Vec<u8>`. `limit` is the largest body in bytes. `progress` gets the bytes so far, and the length if the server told it. It needs the feature `alloc`.
+`http::get(url, limit, progress)` loads a plain HTTP page, follows up to five redirects, and returns the response (status, reason, length) and the decoded body as a `Vec<u8>`. `limit` is the largest body in bytes. `progress` gets the bytes so far, and the length if the server told it. It needs the feature `alloc` and uses the SDK's nonblocking TCP wrappers.
+
+For std-based programs, enable `std-https` and use `fetch::get(url, limit, progress)` or `fetch::get_with_family(url, limit, ipv6_only, progress)`. The `fetch` module re-exports the existing `https` implementation and provides `fetch::DEFAULT_LIMIT` (16 MiB). These functions return the same response/body shape and support HTTP and HTTPS, content-length, chunked and connection-delimited bodies, informational responses, and scheme-aware redirects. HTTPS-to-HTTP redirects are rejected. The std transport uses blocking TCP with timeouts; on MantOS, `-6`-style AAAA selection uses the SDK DNS resolver.
+
+The `std-https` feature enables `std` only for this opt-in module; the default SDK and existing `no_std` programs do not enable it. TLS uses rustls/rustls-pure with TLS 1.3, X25519, and AES-128-GCM. Certificate-chain, hostname, and validity-time checks remain enabled. The production trust store is the maintained `webpki-roots` 1.0.12 Mozilla root set embedded at compile time; `MANTOS_FETCH_ROOT_STORE` is not needed for normal MantOS HTTPS.
+
+On MantOS, HTTPS uses `date()` for UTC and `secure_random` for randomness, and fails closed if either is unavailable. A final binary using the module must invoke `mantos_sdk::mantos_https_random_backend!()` once to connect getrandom to that hardware source. Host builds use the host random source. `MANTOS_FETCH_NOW` and `MANTOS_FETCH_ROOT_STORE` are explicit overrides only on non-MantOS hosts or when the separate `std-https-test` feature is enabled for a focused test binary; they are not production configuration.
 
 `ping_send(ip, sequence)` sends one ICMP request with a fixed 32-byte payload;
 `ping_receive()` returns the next answered sequence for the calling process, or
@@ -120,7 +129,7 @@ The C-compatible ABI structures are `GraphicsInfo`, `DrawCommand`, and `MouseEve
 
 [terminal_screen.rs](../../programs/sdk/src/terminal_screen.rs) is shared by the desktop and console. It stores Latin-1 cells in a 512-line ring, with up to 416 lines of scrollback and at most 96 visible rows. It handles wrapping, cursor movement, tabs, backspace, ANSI clear/cursor commands, split UTF-8 reads, selection, and damage ranges. Characters outside the font's glyph repertoire are ignored.
 
-Its unit tests run on the host with `cargo test --target x86_64-unknown-linux-gnu` in `programs/sdk`; the SDK also has target-boundary integration tests.
+Its unit tests run on the host with `cargo test --target x86_64-unknown-linux-gnu` in `programs/sdk`; the opt-in HTTPS tests additionally use `--features std-https`. The SDK also has target-boundary integration tests.
 
 ## ELF validation
 

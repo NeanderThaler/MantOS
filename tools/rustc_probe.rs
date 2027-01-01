@@ -69,14 +69,16 @@ fn run(argv0: &str) -> io::Result<()> {
         ));
     }
 
-    match env::current_exe() {
-        Ok(path) => println!("current_exe: {}", path.display()),
-        Err(_) => println!("current_exe: unsupported"),
+    let executable = env::current_exe()?;
+    if cfg!(target_os = "mantos") {
+        assert_eq!(executable, std::path::Path::new("/bin/probe"));
     }
-    match std::fs::canonicalize(probe_path) {
-        Ok(path) => println!("canonicalize: {}", path.display()),
-        Err(_) => println!("canonicalize: unsupported"),
+    println!("current_exe: {}", executable.display());
+    let canonical = std::fs::canonicalize(probe_path)?;
+    if cfg!(target_os = "mantos") {
+        assert_eq!(canonical, std::path::Path::new(probe_path));
     }
+    println!("canonicalize: {}", canonical.display());
     println!("compiler startup probe ok");
     Ok(())
 }

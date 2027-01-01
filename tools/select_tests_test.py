@@ -49,6 +49,11 @@ class SelectTests(unittest.TestCase):
 
     def test_an_emulated_pc_check_brings_its_build(self):
         self.assertEqual(select(["tools/fetch_qemu_test.py"]), ["docs", "pc-build", "pc-http"])
+        self.assertEqual(select(["tools/reverseproxy_qemu.py"]), ["docs", "pc-build", "pc-http"])
+        self.assertEqual(
+            select(["programs/reverseproxy/src/main.rs"]),
+            ["docs", "unit", "pc-build", "pc-http"],
+        )
 
     def test_the_e1000e_ping_check_runs_the_pc_regression(self):
         self.assertEqual(
@@ -77,6 +82,13 @@ class SelectTests(unittest.TestCase):
         build = (Path(__file__).resolve().parents[1] / "kernel/arm/rust/build.py").read_text(encoding="utf-8")
         names = ast.literal_eval(re.search(r"names = (\[[^\]]*?), \*extra\]", build)[1] + "]")
         self.assertEqual(PI_PROGRAMS, set(names) | {"testmodule"})
+
+    def test_fetch_selects_its_optional_pi_build_without_the_normal_system_image(self):
+        self.assertNotIn("fetch", PI_PROGRAMS)
+        self.assertEqual(
+            select(["programs/fetch/src/main.rs"]),
+            ["docs", "unit", "pc-build", "pi-build", "pc-http"],
+        )
 
     def test_a_program_of_the_tablet_is_built_for_it(self):
         build = (Path(__file__).resolve().parents[1] / "kernel/arm/tab/build.py").read_text(encoding="utf-8")

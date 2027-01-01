@@ -109,18 +109,22 @@ build x86_64-unknown-mantos \
     "-Clink-arg=--eh-frame-hdr" \
     "-Clink-arg=--no-pie" \
     "-Clink-arg=-zmax-page-size=4096"
-build armv6-unknown-mantos \
-    "--remap-path-prefix=$WORK=/usr/src/mantos-std" \
-    "--remap-path-scope=all" \
-    "-Lnative=$WORK/unwind/armv6-unknown-mantos" \
-    "-Ctarget-cpu=arm1176jzf-s" \
-    "-Crelocation-model=static" \
-    "-Clink-arg=-T$WORK/linker_arm_large.ld" \
-    "-Clink-arg=-zmax-page-size=4096"
+if [ "${MANTOS_STD_SKIP_ARM:-0}" != 1 ]; then
+    build armv6-unknown-mantos \
+        "--remap-path-prefix=$WORK=/usr/src/mantos-std" \
+        "--remap-path-scope=all" \
+        "-Lnative=$WORK/unwind/armv6-unknown-mantos" \
+        "-Ctarget-cpu=arm1176jzf-s" \
+        "-Crelocation-model=static" \
+        "-Clink-arg=-T$WORK/linker_arm_large.ld" \
+        "-Clink-arg=-zmax-page-size=4096"
+fi
 
 # Keep the source snapshot used by the crate build in the output cache.
-mkdir -p "$CACHE/unwind/armv6-unknown-mantos"
-cp "$WORK/unwind/armv6-unknown-mantos/libunwind.a" "$CACHE/unwind/armv6-unknown-mantos/"
+if [ "${MANTOS_STD_SKIP_ARM:-0}" != 1 ]; then
+    mkdir -p "$CACHE/unwind/armv6-unknown-mantos"
+    cp "$WORK/unwind/armv6-unknown-mantos/libunwind.a" "$CACHE/unwind/armv6-unknown-mantos/"
+fi
 cp -a "$WORK/library" "$CACHE/library"
 cp -a "$WORK/stdhello" "$CACHE/stdhello"
 cp "$WORK/linker_large.ld" "$WORK/linker_arm_large.ld" \
