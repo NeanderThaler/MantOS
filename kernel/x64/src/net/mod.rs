@@ -44,6 +44,8 @@ static mut INITIALIZED: bool = false;
 static mut WIRED_READY: bool = false;
 static mut WIRED_LINK: Link = Link::Missing;
 static mut WIRED_SETTINGS: Option<NetworkConfig> = None;
+static mut MODULE_SETTINGS: Option<NetworkConfig> = None;
+static mut SYNCED_GENERATION: u64 = 0;
 static mut MODULE: Option<ModuleAdapter> = None;
 static mut SELECTED: Selection = Selection::None;
 static mut DEVICE_MODULE: Option<DeviceModule> = None;
@@ -93,7 +95,9 @@ fn wired_automatic_settings(mac: [u8; 6]) -> NetworkConfig {
 }
 
 fn module_settings(mac: [u8; 6]) -> NetworkConfig {
-    NetworkConfig::automatic(mac, None).with_default_time()
+    // SAFETY: The network lock keeps this setting stable.
+    unsafe { MODULE_SETTINGS }
+        .unwrap_or_else(|| NetworkConfig::automatic(mac, None).with_default_time())
 }
 
 fn link_for(selection: Selection) -> Link {
@@ -124,6 +128,14 @@ fn settings_for(selection: Selection) -> Option<NetworkConfig> {
     }
 }
 
+fn adapter_mac(selection: Selection) -> Option<[u8; 6]> {
+    match selection {
+        Selection::Wired if wired_ready() => Some(nic::mac_address()),
+        Selection::Module => module().map(|adapter| adapter.mac),
+        _ => None,
+    }
+}
+
 fn choose_adapter(wired_ready: bool, wired_link: Link, module: Option<ModuleAdapter>) -> Selection {
     match module {
         Some(adapter) if adapter.link == Link::Up && wired_link != Link::Up => Selection::Module,
@@ -140,6 +152,8 @@ fn select_adapter() {
     let previous = selected();
     let changed = next != previous;
     if changed {
+        // A different adapter needs its own complete configuration.
+        with_stack(|stack| stack.cancel_network_apply());
         // SAFETY: The network lock and disabled interrupts keep this state stable.
         unsafe { SELECTED = next };
     }
@@ -147,6 +161,8 @@ fn select_adapter() {
         if changed {
             if let Some(settings) = settings_for(next) {
                 stack.replace_adapter(settings);
+            } else {
+                stack.replace_adapter(empty_settings());
             }
         }
         stack.set_link(link_for(next));
@@ -157,13 +173,34 @@ fn select_adapter() {
     }
 }
 
+fn sync_settings(stack: &Stack, selection: Selection, mac: Option<[u8; 6]>) {
+    let generation = stack.settings_generation();
+    // SAFETY: The network lock keeps the configuration stores stable.
+    unsafe {
+        if generation == SYNCED_GENERATION
+            || mac != Some(stack.current_settings().config.mac)
+        {
+            return;
+        }
+        match selection {
+            Selection::Wired => WIRED_SETTINGS = Some(stack.current_settings()),
+            Selection::Module => MODULE_SETTINGS = Some(stack.current_settings()),
+            Selection::None => return,
+        }
+        SYNCED_GENERATION = generation;
+    }
+}
+
 /// Lets a program or the driver use the stack, then sends what it has queued.
 pub fn with_stack<R>(operation: impl FnOnce(&mut Stack) -> R) -> R {
     let flags = crate::sched::interrupt_save();
+    let selection = selected();
+    let mac = adapter_mac(selection);
     let stack = unsafe { &mut *core::ptr::addr_of_mut!(STACK) };
     stack.prepare(crate::random::random_word, timer::ticks, timer::clock_us);
     let result = operation(stack);
     finish(stack);
+    sync_settings(stack, selection, mac);
     crate::sched::interrupt_restore(flags);
     result
 }
@@ -270,6 +307,7 @@ pub fn init() -> bool {
         WIRED_READY = ready;
         WIRED_LINK = if ready { Link::Up } else { Link::Missing };
         WIRED_SETTINGS = None;
+        MODULE_SETTINGS = None;
         MODULE = None;
         SELECTED = if ready {
             Selection::Wired
@@ -392,6 +430,7 @@ pub fn attach_module(pid: u32, mac: [u8; 6]) -> Result<(), i64> {
     }
     // SAFETY: The network lock and disabled interrupts keep this state stable.
     unsafe {
+        MODULE_SETTINGS = Some(NetworkConfig::automatic(mac, None).with_default_time());
         MODULE = Some(ModuleAdapter {
             owner: pid,
             mac,
@@ -427,7 +466,10 @@ pub fn detach_module(pid: u32) -> Result<(), i64> {
         return Err(mantos_core::net_adapter_abi::NET_ADAPTER_NOT_YOURS);
     }
     // SAFETY: See `attach_module`.
-    unsafe { MODULE = None };
+    unsafe {
+        MODULE = None;
+        MODULE_SETTINGS = None;
+    };
     select_adapter();
     Ok(())
 }
