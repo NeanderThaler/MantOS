@@ -481,7 +481,7 @@ The SDK has wrappers for all 133 calls, also for those that the Pi does not answ
 Run the host contract check from the repository root:
 
 ```sh
-py tools/check_syscall_abi.py
+py tools/checks/pc/check_syscall_abi.py
 ```
 
 It compares the complete contiguous syscall-number range and symbolic names and numbers in the kernel, SDK, and contract table, rejects duplicate or out-of-range numbers, and requires an SDK wrapper for every call and no inline assembly in programs. It does not execute syscalls.

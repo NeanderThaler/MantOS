@@ -28,8 +28,8 @@ def sub(p, a, b):
     if b in t: return
     assert t.count(a) == 1, (p, a, t.count(a)); write(p, t.replace(a, b))
 sub("Makefile", f"cd $({up}_DIR) && cargo build --release\n", f"cd $({up}_DIR) && cargo build --release --locked\n")
-t = read("kernel/arm/rust/build.py"); m = re.search(r'for name in \((".*?")\):', t); names = sorted(set(re.findall(r'"(\w+)"', m.group(1))) | {name})
-write("kernel/arm/rust/build.py", t.replace(m.group(1), ", ".join(f'"{n}"' for n in names)))
+t = read("tools/build/arm_build.py"); m = re.search(r'for name in \((".*?")\):', t); names = sorted(set(re.findall(r'"(\w+)"', m.group(1))) | {name})
+write("tools/build/arm_build.py", t.replace(m.group(1), ", ".join(f'"{n}"' for n in names)))
 t = read("kernel/arm/rust/src/system.rs"); lines = re.findall(r'            program!\("(\w+)"\),\n', t); allnames = sorted(set(lines) | {name})
 block = re.search(r'(?:            program!\("\w+"\),\n)+', t); assert block.group(0).count("\n") == len(lines)
 write("kernel/arm/rust/src/system.rs", t.replace(block.group(0), "".join(f'            program!("{n}"),\n' for n in allnames)))

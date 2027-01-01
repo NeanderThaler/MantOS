@@ -6,7 +6,7 @@ usage: classify.py KIND STATUS LOG [FOLDER]
 Exit status 0 and one line with the reason, if everything that failed is a time
 limit. Anything else, also anything unknown, is status 1: the check has failed.
 KIND says how the check reports: `scenarios` (the checks of the Pi in QEMU),
-`regression` (tools/qemu_regression.py) or `traceback` (a check of the PC which
+`regression` (tools/qemu/qemu_regression.py) or `traceback` (a check of the PC which
 stops at the first error). FOLDER has what the check saved; its serial logs are
 searched for a crash of the guest.
 """

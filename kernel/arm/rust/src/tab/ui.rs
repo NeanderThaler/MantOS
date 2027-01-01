@@ -34,7 +34,7 @@ const SECOND: u64 = TICKS_PER_SECOND as u64;
 /// [`Ui::poll`] wants to be called this often: 50 times a second.
 pub const POLL_TICKS: u32 = 2;
 /// Without a touch or a button for this long, the tablet returns to LineageOS.
-/// Set with `build.py --system --idle`; 0 turns it off.
+/// Set with `tablet_build.py --system --idle`; 0 turns it off.
 const IDLE_TICKS: u64 = match option_env!("MANTOS_TAB_IDLE_SECONDS") {
     None => 300 * SECOND,
     Some(text) => match u64::from_str_radix(text, 10) {
@@ -43,13 +43,13 @@ const IDLE_TICKS: u64 = match option_env!("MANTOS_TAB_IDLE_SECONDS") {
         Err(_) => panic!("MANTOS_TAB_IDLE_SECONDS is not a number"),
     },
 };
-/// The colours of this tablet's panel, from `build.py --system --gamma`.
+/// The colours of this tablet's panel, from `tablet_build.py --system --gamma`.
 const GAMMA: Option<display::Gamma> = match option_env!("MANTOS_TAB_GAMMA") {
     None => None,
     Some(text) => Some(display::parse_gamma(text)),
 };
 /// Without input for this long, the screen goes off. Set with
-/// `build.py --system --screen-off`; 0 leaves it on. It stays on as well
+/// `tablet_build.py --system --screen-off`; 0 leaves it on. It stays on as well
 /// without [`GAMMA`], as it would come back in wrong colours.
 const SCREEN_OFF_TICKS: u64 = match option_env!("MANTOS_TAB_SCREEN_OFF_SECONDS") {
     _ if GAMMA.is_none() => 0,

@@ -15,7 +15,7 @@ not the runtime kernel.
 | [kernel/shared/](../kernel/shared/) | Scheduler, processes, files, network, drawing, and other shared rules |
 | [kernel/x64/](../kernel/x64/) | PC entry, page tables, drivers, and runtime kernel |
 | [kernel/arm/rust/](../kernel/arm/rust/) | The ARM kernel: memory, scheduler, Pi and tablet drivers, and images |
-| [kernel/arm/tab/](../kernel/arm/tab/) | Entry code of the tablet, its images and the tools which run them |
+| [kernel/arm/tab/](../kernel/arm/tab/) | Entry code of the tablet |
 | [programs/](../programs/) | User programs and their shared SDK |
 | [tools/](../tools/) | Build, test, disk, and diagnostic utilities |
 
@@ -97,7 +97,7 @@ The [system and self-test images](../kernel/arm/rust/build.rs) use
 [native-log.ld](../kernel/arm/native-log.ld). It has the same entry and stack,
 but [build.rs](../kernel/arm/rust/build.rs) gives these images a larger
 `IMAGE_LIMIT`. The build script
-[build.py](../kernel/arm/rust/build.py) selects the target `armv6-none-eabi`
+[build.py](../tools/build/arm_build.py) selects the target `armv6-none-eabi`
 and CPU `arm1176jzf-s`.
 
 The [ARM memory code](../kernel/arm/rust/src/memory.rs) reserves the first 8 MiB
@@ -138,8 +138,8 @@ The PC build uses Cargo for `x86_64-unknown-none`, then `objcopy` and the
 [Makefile](../Makefile). `copystuff` creates or updates the FAT32 image with
 mtools, installs the Rust image as a kernel set, and writes stage 1 to the MBR
 without mounting the partition. The remaining kernel/BSS limit is the window below `0x2E0000`. The Pi build uses the pinned nightly
-toolchain and [build.py](../kernel/arm/rust/build.py), the tablet images
-[tab/build.py](../kernel/arm/tab/build.py). Host tests are described
+toolchain and [build.py](../tools/build/arm_build.py), the tablet images
+[tablet_build.py](../tools/build/tablet_build.py). Host tests are described
 in [implementation.md](implementation.md#host-side-rust-tests).
 
 ## Known limits
