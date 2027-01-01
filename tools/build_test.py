@@ -26,6 +26,19 @@ class FrontEndTest(unittest.TestCase):
         self.assertNotIn("--probe", build.tablet_command(["--probe"]))
         self.assertNotIn("--copy-to", build.tablet_command(["--emmc-bootstrap-sm-t805", "plan"]))
 
+    def test_wifi_without_a_folder_uses_the_firmware_cache(self):
+        with mock.patch.object(build.fetch_proprietary, "fetch",
+                               return_value=Path("cache/tablet")) as fetch:
+            for options in (["--wifi"], ["--wifi", "--mac", "x"], ["--wifi", "--probe"]):
+                command = build.tablet_command(options)
+                self.assertEqual(command[command.index("--wifi") + 1], str(Path("cache/tablet")))
+            fetch.assert_called_with("tablet")
+            fetch.reset_mock()
+            command = build.tablet_command(["--wifi", "own"])
+            self.assertEqual(command[command.index("--wifi") + 1], "own")
+            build.tablet_command([])
+            fetch.assert_not_called()
+
     def test_password_comes_from_the_env_file_of_the_main_checkout(self):
         with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, clear=True):
             main = Path(folder, "main")

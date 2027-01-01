@@ -103,7 +103,7 @@ Start such an image with `tools/trials/tablet/trial.py run … --stay`, which do
 
 ## Wi-Fi
 
-The chip needs Samsung's firmware and settings, `bcmdhd_sta.bin` and `nvram_net.txt_4354_a1` from `/system/etc/wifi` of LineageOS. They are not part of the repository. With them, MantOS loads the firmware, lists the networks around and, if the build names a network, joins it. The desktop's **Wi-Fi** window can also scan at runtime, show RSSI/channel/security, and connect to a WPA2-PSK network after password entry. The firmware has no WPA2 login of its own, so [wpa.rs](../kernel/shared/src/net/wpa.rs) does the handshake and runtime PMK derivation. A lost link starts the chip over. The build's network is joined again after a lost link or a scan, until the desktop connects to another one.
+The chip needs Samsung's firmware and settings, `bcmdhd_sta.bin` and `nvram_net.txt_4354_a1` from `/system/etc/wifi` of LineageOS. They are not part of the repository: `python3 tools/build.py tablet --wifi` without a folder downloads them into the [firmware cache](../tools/build/proprietary/README.md) and uses them from there. With them, MantOS loads the firmware, lists the networks around and, if the build names a network, joins it. The desktop's **Wi-Fi** window can also scan at runtime, show RSSI/channel/security, and connect to a WPA2-PSK network after password entry. The firmware has no WPA2 login of its own, so [wpa.rs](../kernel/shared/src/net/wpa.rs) does the handshake and runtime PMK derivation. A lost link starts the chip over. The build's network is joined again after a lost link or a scan, until the desktop connects to another one.
 
 ```sh
 python3 tools/build/tablet_build.py --system --wifi <folder with both files> \
