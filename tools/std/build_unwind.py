@@ -61,9 +61,7 @@ def compilers(target: str, root: Path) -> tuple[list[str], list[str], list[str]]
             cc = shutil.which("gcc") or shutil.which("i686-linux-gnu-gcc")
         if not cxx or not cc:
             raise RuntimeError("an x86-64 C++ compiler is required")
-        prefix = [
-            "-m64", "-msoft-float"
-        ]
+        prefix = ["-m64", "-msse2"]
         version = cxx_version(root / "usr/include/c++")
         includes = [
             root / "usr/include/c++" / version,
