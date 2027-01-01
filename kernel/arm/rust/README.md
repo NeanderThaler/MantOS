@@ -16,6 +16,11 @@ Every command below builds locally. It does not stage a file or reboot the Pi. A
 | `mantos-ethernet-log.bin` | Ethernet diagnostic with up to ten SD log records | `make arm-ethernet-log-check` |
 | `mantos-selftest.bin` | Threads, memory protection and the PC test programs | `make arm-selftest-check` |
 | `mantos-system.bin` | Status display, web server, telnet shell and other programs | `make arm-system-check` |
+| `mantos-desktop.bin` | Desktop and File Explorer on HDMI; ST7789 remains available to other programs | `make arm-desktop` (build check) |
+
+The desktop variant is separate from `mantos-system`: `make arm-desktop` runs
+`python3 tools/build/arm_build.py --desktop`. Its physical-HDMI runtime check is
+not part of the existing QEMU status test.
 
 The binary names come from [Cargo.toml](Cargo.toml). [build.py](../../../tools/build/arm_build.py) selects the entry point, features, output directory and image size limit. The root [Makefile](../../../Makefile) exposes the commands.
 
@@ -58,6 +63,12 @@ The firmware enters at physical address `0x8000` in ARM state. Both linker scrip
 - [dwc.rs](src/dwc.rs), [usb.rs](src/usb.rs), [discovery.rs](src/discovery.rs), [enumerate.rs](src/enumerate.rs) and [smsc95xx.rs](src/smsc95xx.rs): USB and Ethernet.
 - [interrupts.rs](src/interrupts.rs), [sched.rs](src/sched.rs), [memory.rs](src/memory.rs), [memory_map.rs](src/memory_map.rs), [process.rs](src/process.rs), [network.rs](src/network.rs), [screen.rs](src/screen.rs) and [hdmi.rs](src/hdmi.rs): kernel runtime and target devices. The system image alone enables the HDMI feature; the hardware-independent text cells and tests are in `kernel/shared/src/hdmi_text.rs`, and the shared kernel log is in `kernel/shared/src/text_log.rs`.
 - [cpu.rs](src/cpu.rs) and [platform](src/platform/mod.rs): [processor and board code](#processor-and-board-code).
+
+The `hdmi` feature enables the HDMI console in `mantos-system`. The separate
+`hdmi-desktop` feature also selects a native-resolution 32-bit RGB canvas for
+`/bin/desktop`; other programs retain their ST7789 graphics context. The desktop
+image embeds the desktop applications and wallpaper, and reports Wi-Fi as
+unavailable when no wireless driver is present.
 
 The assembly preserves the firmware arguments, sets the stack, clears BSS and calls Rust. The device-tree pointer arrives in `r0`. The MMU and data cache are off at entry. Do not remove the ARMv6 write-buffer drain before peripheral changes.
 

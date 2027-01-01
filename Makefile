@@ -202,7 +202,7 @@ kernel64_image: $(KERNEL64_SYS)
 pc-stack-report: $(KERNEL64_ENTRY)
 	python3 tools/qemu/pc_stack_report.py
 
-.PHONY: arm-build arm-check arm-ethernet arm-ethernet-check arm-native-log arm-native-log-check arm-ethernet-log-check arm-display arm-display-check arm-selftest arm-selftest-check arm-system arm-system-check
+.PHONY: arm-build arm-check arm-ethernet arm-ethernet-check arm-native-log arm-native-log-check arm-ethernet-log-check arm-display arm-display-check arm-selftest arm-selftest-check arm-system arm-system-check arm-desktop
 arm-build:
 	python3 tools/build/arm_build.py
 
@@ -253,6 +253,10 @@ arm-selftest-check:
 # MantOS with the status program on the ST7789 display.
 arm-system:
 	python3 tools/build/arm_build.py --system
+
+# MantOS with the desktop on HDMI. The default arm-system image is unchanged.
+arm-desktop:
+	python3 tools/build/arm_build.py --desktop
 
 arm-system-check:
 	python3 tools/checks/arm/check_system.py --qemu "$(QEMU_ARM)" $(if $(DTB),--dtb "$(DTB)") $(if $(PICTURES),--pictures "$(PICTURES)")

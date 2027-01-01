@@ -139,12 +139,24 @@ pub fn canvas_of(process: u32) -> Option<&'static Canvas> {
 
 /// Matches the PC console rule: with no owner, input is available; otherwise
 /// only the owner may read it.
-pub fn input_allowed(process: u32) -> bool {
+pub fn st7789_input_allowed(process: u32) -> bool {
     OWNER.input_open(0, process)
 }
 
-/// The last picture stays visible.
+/// Keyboard input belongs to the desktop only while it owns the HDMI picture.
+/// Otherwise the existing ST7789 rule remains unchanged.
+pub fn input_allowed(process: u32) -> bool {
+    #[cfg(all(target_arch = "arm", feature = "hdmi"))]
+    if crate::hdmi::desktop_active() {
+        return crate::hdmi::input_allowed(process);
+    }
+    st7789_input_allowed(process)
+}
+
+/// The last picture stays visible on either display.
 pub fn release(process: u32) {
+    #[cfg(all(target_arch = "arm", feature = "hdmi"))]
+    crate::hdmi::release(process);
     OWNER.release(process);
 }
 

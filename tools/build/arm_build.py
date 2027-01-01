@@ -20,6 +20,21 @@ STD_TARGET = "armv6-unknown-mantos"
 PREFIX = "arm-linux-gnueabihf-"
 ROOT = Path(__file__).resolve().parents[2] / "kernel/arm/rust"
 CHECKS = ROOT.parents[2] / "tools/checks/arm"
+DESKTOP_PROGRAMS = (
+    "desktop", "calculator", "explorer", "notepad", "taskmanager", "control-panel", "wifi",
+)
+
+
+def firmware_limit(kernel, native_log=False, sd_log=False):
+    # The Pi reserves three 1 MiB sections for kernel code, data, BSS and stack.
+    # The desktop image may use that whole window; the status image keeps 2 MiB.
+    if kernel == "mantos-desktop":
+        return 3 << 20
+    if kernel:
+        return 2 << 20
+    if native_log or sd_log:
+        return 262144
+    return 65536
 
 
 def output(*args):
@@ -81,12 +96,14 @@ def build(directory, ethernet=False, native_log=False, write=False, sd_log=False
     if native_log:
         name = "mantos-native-log"
     elif kernel:
-        name = kernel
+        name = "mantos-system" if kernel == "mantos-desktop" else kernel
     else:
         name = "mantos-ethernet" if ethernet else "mantos-display" if display else "mantos-arm"
     selected = [name for name, enabled in (
         ("native-log-write", write), ("ethernet-log", sd_log), ("serial-network", serial_network),
-        ("hdmi", kernel == "mantos-system"), ("usb-thread", kernel == "mantos-system"),
+        ("hdmi", kernel in ("mantos-system", "mantos-desktop")),
+        ("usb-thread", kernel in ("mantos-system", "mantos-desktop")),
+        ("hdmi-desktop", kernel == "mantos-desktop"),
         ("usb-diagnosis", usb_diagnosis), ("test-modules", test_modules),
         ("usb-storage-write", usb_storage_write)) if enabled]
     features = ["--features", ",".join(selected)] if selected else []
@@ -114,7 +131,7 @@ def build(directory, ethernet=False, native_log=False, write=False, sd_log=False
     image = obj.with_name(name + ".bin")
     subprocess.run([PREFIX + "objcopy", "-O", "binary", firmware, image], check=True)
     data = image.read_bytes()
-    maximum_size = 2 << 20 if kernel else 262144 if native_log or sd_log else 65536
+    maximum_size = firmware_limit(kernel, native_log, sd_log)
     if not 0 < len(data) <= maximum_size:
         sys.exit(f"Invalid firmware size: {len(data)} (maximum {maximum_size})")
     print(f"Trial image: {image} ({len(data)} bytes, SHA-256 {hashlib.sha256(data).hexdigest()})")
@@ -127,7 +144,7 @@ def update(path, content):
         path.write_bytes(content)
 
 
-def settings_files(address, gateway, dns, startup, test_modules=False):
+def settings_files(address, gateway, dns, startup, test_modules=False, desktop=False):
     network = f"address: {address}\n"
     if str(address) != "dhcp":
         network += f"gateway: {gateway}\ndns: {dns}\n"
@@ -140,6 +157,8 @@ def settings_files(address, gateway, dns, startup, test_modules=False):
     }
     if test_modules:
         files["modules.yml"] = "modules:\n  - test-module\n  - missing-module\n"
+    if desktop:
+        files["desktop.yml"] = (ROOT.parents[2] / "config/desktop.yml").read_text(encoding="utf-8")
     password = os.environ.get("MANTOS_PASSWORD")
     if password is not None:
         password_bytes = password.encode()
@@ -233,7 +252,9 @@ def ssh_key_seed(path):
     return secret[:32]
 
 
-def program_names(tablet=False, test_modules=False, extra=()):
+def program_names(tablet=False, test_modules=False, extra=(), desktop=False):
+    if desktop:
+        return [*DESKTOP_PROGRAMS, "msh", "hello", "load", "parent", "worker"]
     names = ["console", "demo", "fileserver", "hello", "load", "messages", "msh", "nslookup", "parent", "passwd", "ping", "status", "telnetd", "top", "tunnel", "webserver", "worker", *extra]
     # Normal ARM images use the SDK API; the Wi-Fi HTTP trial needs /bin/fetch.
     if not tablet and os.environ.get("MANTOS_RTL8188CUS_HTTP_TRIAL") == "1":
@@ -243,7 +264,8 @@ def program_names(tablet=False, test_modules=False, extra=()):
     return names
 
 
-def build_programs(directory, address, gateway, dns, startup, test_modules=False, extra=(), tablet=False):
+def build_programs(directory, address, gateway, dns, startup, test_modules=False, extra=(), tablet=False,
+                   desktop=False):
     """Cross-build the PC's programs from the same sources, for the kernel images."""
     programs = directory / "programs"
     programs.mkdir(parents=True, exist_ok=True)
@@ -252,7 +274,7 @@ def build_programs(directory, address, gateway, dns, startup, test_modules=False
              "-Clink-arg=-zmax-page-size=4096", '--cfg=getrandom_backend="custom"']
     environment = os.environ | {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags),
                                 "CARGO_PROFILE_RELEASE_STRIP": "true"}
-    names = program_names(tablet, test_modules, extra)
+    names = program_names(tablet, test_modules, extra, desktop)
     for name in names:
         if name == "fetch":
             artifact = build_fetch(directory)
@@ -280,7 +302,7 @@ def build_programs(directory, address, gateway, dns, startup, test_modules=False
                (directory / "program-build-fallback" / TARGET / "release/testmodule").read_bytes())
         update(programs / "testmodule-current", (programs / "testmodule").read_bytes())
     update(programs / "index.html", (ROOT.parents[2] / "www/index.html").read_bytes())
-    settings = settings_files(address, gateway, dns, startup, test_modules)
+    settings = settings_files(address, gateway, dns, startup, test_modules, desktop)
     for name, content in settings.items():
         update(programs / name, content.encode())
     for name in ("password.yml", "tunnel.yml", "tunnel.key"):
@@ -371,6 +393,8 @@ if __name__ == "__main__":
                         help="build the kernel self-test with threads and programs")
     parser.add_argument("--system", action="store_true",
                         help="build MantOS with the status program on the ST7789 display")
+    parser.add_argument("--desktop", action="store_true",
+                        help="build a separate HDMI desktop image; the ST7789 image is unchanged")
     parser.add_argument("--test-modules", action="store_true",
                         help="with --system: include the current/fallback test module")
     parser.add_argument("--serial-network", action="store_true",
@@ -380,24 +404,35 @@ if __name__ == "__main__":
     parser.add_argument("--usb-storage-write", action="store_true",
                         help="with --system: enable the USB-stick write diagnostic")
     parser.add_argument("--startup", nargs="+", metavar="COMMAND",
-                        default=["/bin/status", "/bin/webserver", "/bin/telnetd", "/bin/fileserver"],
-                        help="with --system: programs that start after boot")
+                        help="with --system: programs that start after boot; "
+                             "--desktop always starts /bin/desktop")
     parser.add_argument("--address", default="192.168.178.36/24",
                         help="with --system: 'dhcp' or address of the Pi and network length")
     parser.add_argument("--gateway", type=ipaddress.IPv4Address, default="192.168.178.1")
     parser.add_argument("--dns", type=ipaddress.IPv4Address, default="192.168.178.1")
-    parser.add_argument("--seconds", type=int, default=60,
-                        help="with --system: time until restart; 0 waits for the restart command")
+    parser.add_argument("--seconds", type=int,
+                        help="with --system: time until restart (60); with --desktop: 0 waits "
+                             "for the restart command, the default")
     parser.add_argument("--local-ip", type=ipaddress.IPv4Address)
     parser.add_argument("--peer-ip", type=ipaddress.IPv4Address)
     parser.add_argument("--peer-mac")
     parser.add_argument("--run-id", type=int)
     args = parser.parse_args()
-    if args.ethernet + args.native_log + args.display + args.selftest + args.system > 1:
-        parser.error("choose only one of --ethernet, --native-log, --display, --selftest and --system")
+    if args.ethernet + args.native_log + args.display + args.selftest + args.system + args.desktop > 1:
+        parser.error("choose only one of --ethernet, --native-log, --display, --selftest, --system and --desktop")
     if args.native_log and args.check:
         parser.error("test the native SD logger with tools/checks/arm/check_native_log.py")
-    kernel = "mantos-selftest" if args.selftest else "mantos-system" if args.system else None
+    kernel = ("mantos-selftest" if args.selftest else "mantos-system" if args.system
+              else "mantos-desktop" if args.desktop else None)
+    if args.startup is None:
+        args.startup = (["/bin/desktop"] if args.desktop else
+                        ["/bin/status", "/bin/webserver", "/bin/telnetd", "/bin/fileserver"])
+    if args.desktop and args.startup != ["/bin/desktop"]:
+        parser.error("--desktop starts only /bin/desktop; use --system for custom startup programs")
+    if args.seconds is None:
+        args.seconds = 0 if args.desktop else 60
+    if args.desktop and os.environ.get("MANTOS_TUNNEL"):
+        parser.error("--desktop does not include /bin/tunnel")
     if args.address != "dhcp":
         try:
             args.address = ipaddress.IPv4Interface(args.address)
@@ -406,10 +441,12 @@ if __name__ == "__main__":
     if kernel and args.check:
         parser.error("use tools/checks/arm/check_selftest.py or tools/checks/arm/check_system.py")
     if args.seconds == 0:
-        if not args.system:
-            parser.error("--seconds 0 requires --system")
+        if not (args.system or args.desktop):
+            parser.error("--seconds 0 requires --system or --desktop")
     elif not 10 <= args.seconds <= 86400:
-        parser.error("--seconds must be 0 with --system, or from 10 to 86400")
+        parser.error("--seconds must be 0 with --system or --desktop, or from 10 to 86400")
+    if args.test_modules and not args.system:
+        parser.error("--test-modules requires --system")
     if args.serial_network and not args.system:
         parser.error("--serial-network requires --system")
     if args.usb_storage_write and not args.system:
@@ -439,8 +476,9 @@ if __name__ == "__main__":
             os.environ.get("MANTOS_TUNNEL") or "/bin/tunnel" in args.startup
         ):
             parser.error("the compact Pi Wi-Fi trial does not include /bin/tunnel")
-        directory /= "kernel"
-        build_programs(directory, args.address, args.gateway, args.dns, args.startup, args.test_modules)
+        directory /= "kernel-desktop" if args.desktop else "kernel"
+        build_programs(directory, args.address, args.gateway, args.dns, args.startup,
+                       args.test_modules, desktop=args.desktop)
         os.environ["MANTOS_RUN_SECONDS"] = str(args.seconds)
     if args.display:
         directory /= "display-test" if args.check else "display"

@@ -17,6 +17,8 @@ The `mantos-system` image mirrors the shared 16 KiB kernel text log to HDMI: 120
 
 QEMU's `raspi1ap` check takes a framebuffer screenshot and reads the header and web-server line with the same font. This checks the mailbox and renderer, not the physical monitor or board timing. On the board, the firmware gave a picture of 960x600 and the text was readable on a monitor on 2026-12-23.
 
+The separate `mantos-desktop` image is built with `make arm-desktop`. It starts `/bin/desktop` and File Explorer on a native-resolution 32-bit RGB HDMI canvas, while other programs can still use the ST7789 display. It does not include the status image's web server, telnet shell or files server. Wi-Fi is reported as unavailable on this image because no wireless driver is embedded. Physical HDMI output and the Galaxy Tab still need a board run; the build and host tests do not prove those devices.
+
 ## Recovery rules for every phase
 
 - The only SD card cannot be replaced. It also starts Linux. Damage can make the Pi unusable.
