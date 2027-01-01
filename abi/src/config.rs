@@ -336,7 +336,7 @@ pub fn usb(text: &str) -> Option<Usb> {
     found.then_some(usb)
 }
 
-fn id(text: &str) -> Option<u16> {
+pub(crate) fn id(text: &str) -> Option<u16> {
     let digits = text.len() == 4 && text.bytes().all(|byte| byte.is_ascii_hexdigit());
     digits.then(|| u16::from_str_radix(text, 16).ok()).flatten()
 }

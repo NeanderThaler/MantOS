@@ -101,6 +101,30 @@ pub const CONNECT_REFUSED: i64 = -4;
 pub const CONNECT_TIMEOUT: i64 = -5;
 pub const CONNECT_NO_ROUTE: i64 = -6;
 
+pub const NETWORK_APPLY_INVALID: i64 = -1;
+pub const NETWORK_APPLY_BUSY: i64 = -2;
+pub const NETWORK_CONFIRM_MISSING: i64 = -3;
+pub const NETWORK_CONFIRM_STALE: i64 = -4;
+pub const NETWORK_CONFIRM_EXPIRED: i64 = -5;
+pub const NETWORK_APPLY_UNAVAILABLE: i64 = -6;
+
+/// Network ticks are 100 per second, so confirmation lasts one minute.
+const NETWORK_APPLY_TICKS: u64 = 60 * 100;
+
+#[derive(Clone, Copy)]
+struct PendingNetworkApply {
+    previous: NetworkConfig,
+    previous_config: Config,
+    previous_dhcp: DhcpClient,
+    previous_dhcp_bound: bool,
+    previous_fallback_start: u64,
+    adapter: [u8; 6],
+    token: u32,
+    started: u64,
+    pending: bool,
+    expired: bool,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum TcpState {
     Closed,
@@ -642,6 +666,10 @@ pub struct Stack {
     dhcp_bound: bool,
     wall: WallClock,
     wall_now: u64,
+    settings: NetworkConfig,
+    pending_apply: PendingNetworkApply,
+    next_apply_token: u32,
+    settings_generation: u64,
 }
 
 impl Stack {
@@ -675,6 +703,11 @@ impl Stack {
             dhcp_bound: false,
             wall: WallClock::new(),
             wall_now: 0,
+            // All-zero is a valid empty configuration and keeps the static image zeroed.
+            settings: unsafe { core::mem::zeroed() },
+            pending_apply: unsafe { core::mem::zeroed() },
+            next_apply_token: 0,
+            settings_generation: 0,
         }
     }
 
@@ -807,6 +840,7 @@ impl Stack {
     }
 
     /// Switch adapters without carrying routes, queued frames or connections over.
+    /// A pending trial belongs to the old adapter and is discarded.
     pub fn replace_adapter(&mut self, settings: NetworkConfig) {
         self.set_link(Link::Down);
         self.lose_address();
@@ -814,6 +848,16 @@ impl Stack {
     }
 
     pub fn configure_network(&mut self, settings: NetworkConfig) {
+        let cancelled = self.pending_apply.pending || self.pending_apply.expired;
+        self.pending_apply.expired = false;
+        if cancelled {
+            self.pending_apply.pending = false;
+            self.end_connections();
+        }
+        self.configure_network_inner(settings, cancelled);
+    }
+
+    fn configure_network_inner(&mut self, settings: NetworkConfig, preserve_queue: bool) {
         let config = settings.config;
         self.v6 = ipv6::Interface::new(config.mac, settings.address6);
         self.automatic = settings.automatic;
@@ -824,7 +868,9 @@ impl Stack {
         self.next_time_arp = self.now;
         self.dhcp_bound = false;
         self.fallback_start = self.now;
-        self.queue.clear();
+        if !preserve_queue {
+            self.queue.clear();
+        }
         if settings.automatic {
             self.config = Config { mac: config.mac, ..Config::EMPTY };
             self.neighbors.fill(Neighbor { ip: 0, mac: [0; 6] });
@@ -832,6 +878,128 @@ impl Stack {
         } else {
             self.config = config;
         }
+        self.settings = settings;
+        self.settings_generation = self.settings_generation.wrapping_add(1);
+    }
+
+    fn end_connections(&mut self) {
+        self.queue.clear();
+        self.neighbors.fill(Neighbor { ip: 0, mac: [0; 6] });
+        self.v6.queue_cleared();
+        for index in 0..MAX_SOCKETS {
+            self.abort(index);
+            self.sockets[index].owner = None;
+            self.sockets[index].pending = None;
+        }
+        self.udp_sockets.fill(udp::Socket::EMPTY);
+        for entry in &mut self.pings {
+            *entry = PingEntry::EMPTY;
+        }
+        self.event = true;
+    }
+
+    /// Applies a complete candidate and returns its confirmation token.
+    pub fn apply_network(&mut self, text: &str) -> i64 {
+        if self.pending_apply.pending {
+            return NETWORK_APPLY_BUSY;
+        }
+        if self.settings.config.mac == [0; 6] {
+            return NETWORK_APPLY_UNAVAILABLE;
+        }
+        let Ok(candidate) = NetworkConfig::parse(text, self.settings.config.mac)
+            .map(NetworkConfig::with_default_time)
+        else {
+            return NETWORK_APPLY_INVALID;
+        };
+        self.next_apply_token = self.next_apply_token.wrapping_add(1);
+        if self.next_apply_token == 0 || self.next_apply_token > i32::MAX as u32 {
+            self.next_apply_token = 1;
+        }
+        let token = self.next_apply_token;
+        let previous = self.settings;
+        let previous_config = self.config;
+        let previous_dhcp = self.dhcp;
+        let previous_dhcp_bound = self.dhcp_bound;
+        let previous_fallback_start = self.fallback_start;
+        self.end_connections();
+        self.configure_network_inner(candidate, true);
+        self.pending_apply = PendingNetworkApply {
+            previous,
+            previous_config,
+            previous_dhcp,
+            previous_dhcp_bound,
+            previous_fallback_start,
+            adapter: previous.config.mac,
+            token,
+            started: self.now,
+            pending: true,
+            expired: false,
+        };
+        i64::from(token)
+    }
+
+    /// Keeps the candidate only for the exact pending confirmation token.
+    pub fn confirm_network(&mut self, token: u64) -> i64 {
+        if self.pending_apply.expired {
+            if u64::from(self.pending_apply.token) != token {
+                return NETWORK_CONFIRM_STALE;
+            }
+            self.pending_apply.expired = false;
+            return NETWORK_CONFIRM_EXPIRED;
+        }
+        if !self.pending_apply.pending {
+            return NETWORK_CONFIRM_MISSING;
+        }
+        let pending = self.pending_apply;
+        if u64::from(pending.token) != token {
+            return NETWORK_CONFIRM_STALE;
+        }
+        if self.now.wrapping_sub(pending.started) >= NETWORK_APPLY_TICKS {
+            self.cancel_network_apply();
+            return NETWORK_CONFIRM_EXPIRED;
+        }
+        self.pending_apply.pending = false;
+        0
+    }
+
+    fn expire_network_apply(&mut self) {
+        if self.pending_apply.pending
+            && self.now.wrapping_sub(self.pending_apply.started) >= NETWORK_APPLY_TICKS
+        {
+            self.cancel_network_apply();
+            self.pending_apply.expired = true;
+        }
+    }
+
+    /// Restores the complete configuration while its adapter is still current.
+    /// A late rollback after an adapter change only ends the trial.
+    pub fn cancel_network_apply(&mut self) {
+        self.pending_apply.expired = false;
+        if !self.pending_apply.pending {
+            return;
+        }
+        let pending = self.pending_apply;
+        self.pending_apply.pending = false;
+        if pending.adapter != self.settings.config.mac {
+            return;
+        }
+        self.end_connections();
+        self.configure_network_inner(pending.previous, true);
+        self.config = pending.previous_config;
+        self.dhcp = pending.previous_dhcp;
+        if pending.previous.automatic {
+            self.dhcp.set_link(self.link == Link::Up, self.now);
+        }
+        self.dhcp_bound = pending.previous_dhcp_bound;
+        self.fallback_start = pending.previous_fallback_start;
+    }
+
+    pub fn current_settings(&self) -> NetworkConfig {
+        self.settings
+    }
+
+    pub fn settings_generation(&self) -> u64 {
+        self.settings_generation
     }
 
     pub fn config(&self) -> Config {
@@ -915,6 +1083,7 @@ impl Stack {
     /// Sets the time in ticks, before any other operation.
     pub fn set_time(&mut self, now: u64) {
         self.now = now;
+        self.expire_network_apply();
         self.advance6();
         self.advance_time();
         if self.automatic {
@@ -1558,6 +1727,7 @@ impl Stack {
 
     /// Continues all connections. Call this for every tick.
     pub fn poll(&mut self) {
+        self.expire_network_apply();
         if self.automatic {
             self.advance_dhcp();
         }
@@ -3911,5 +4081,169 @@ mod tests {
         stack.receive_frame(&dhcp_reply(dhcp_xid(&frames[0]), 5, LEASE_IP));
         stack.set_time(renewal + 40 * dhcp::TICK_RATE);
         assert!(sent(&mut stack).is_empty() && stack.has_dhcp_lease());
+    }
+
+    const CANDIDATE: &str = "address: 10.0.2.16/24\ngateway: 10.0.2.2\ndns: 8.8.4.4\n";
+    const OTHER_CANDIDATE: &str = "address: 10.0.2.17/24\ngateway: 10.0.2.2\n";
+
+    fn live_stack() -> std::boxed::Box<Stack> {
+        let mut stack = stack();
+        stack.set_link(Link::Up);
+        stack
+    }
+
+    #[test]
+    fn invalid_live_apply_leaves_configuration_and_connections_untouched() {
+        let mut stack = live_stack();
+        let connection = connect_at(&mut stack, ME.ip);
+        let udp = stack.udp_open(PID) as u64;
+        assert_eq!(stack.udp_bind(PID, udp, 5000), 0);
+        let previous = stack.current_settings();
+        assert_eq!(stack.apply_network("address: not-an-address\n"), NETWORK_APPLY_INVALID);
+        assert_eq!(stack.current_settings(), previous);
+        assert_eq!(stack.sockets[connection as usize].state, TcpState::Established);
+        assert_eq!(stack.udp_sockets[(udp - UDP_FD_BASE) as usize].local_port, 5000);
+        assert_eq!(stack.confirm_network(1), NETWORK_CONFIRM_MISSING);
+    }
+
+    #[test]
+    fn apply_ends_connections_and_confirmation_is_scoped_to_its_token() {
+        let mut stack = live_stack();
+        let connection = connect_at(&mut stack, ME.ip);
+        let udp = stack.udp_open(PID) as u64;
+        assert_eq!(stack.udp_bind(PID, udp, 5000), 0);
+        let token = stack.apply_network(CANDIDATE);
+        assert!(token > 0);
+        assert_eq!(stack.config().ip, 0x0a00_0210);
+        assert!(sent(&mut stack).iter().any(|frame| {
+            frame.get(47).is_some_and(|flags| flags & TCP_RST != 0)
+        }));
+        assert!(stack.sockets.iter().all(|socket| {
+            socket.state == TcpState::Closed && socket.owner.is_none() && socket.pending.is_none()
+        }));
+        assert!(stack.udp_sockets.iter().all(|socket| !socket.in_use));
+        assert_eq!(stack.receive(PID, connection, &mut [0; 1]), INVALID);
+        assert_eq!(stack.udp_receive(PID, udp, &mut [0; 1]), INVALID);
+        assert_eq!(stack.confirm_network(token as u64 + 1), NETWORK_CONFIRM_STALE);
+        assert_eq!(stack.confirm_network(token as u64), 0);
+        assert_eq!(stack.confirm_network(token as u64), NETWORK_CONFIRM_MISSING);
+
+        let next = stack.apply_network(OTHER_CANDIDATE);
+        assert_ne!(next, token);
+        assert_eq!(stack.confirm_network(token as u64), NETWORK_CONFIRM_STALE);
+        assert_eq!(stack.confirm_network(next as u64), 0);
+    }
+
+    #[test]
+    fn another_apply_is_busy_without_disturbing_the_pending_token() {
+        let mut stack = live_stack();
+        let token = stack.apply_network(CANDIDATE);
+        stack.set_time(100);
+        assert_eq!(stack.apply_network(OTHER_CANDIDATE), NETWORK_APPLY_BUSY);
+        assert_eq!(stack.apply_network("bad"), NETWORK_APPLY_BUSY);
+        assert_eq!(stack.confirm_network(token as u64), 0);
+        assert_eq!(stack.config().ip, 0x0a00_0210);
+    }
+
+    #[test]
+    fn confirmation_before_the_deadline_keeps_the_candidate() {
+        let mut stack = live_stack();
+        let token = stack.apply_network(CANDIDATE);
+        stack.set_time(5999);
+        assert_eq!(stack.confirm_network(token as u64), 0);
+        stack.set_time(6000);
+        stack.poll();
+        assert_eq!(stack.config().ip, 0x0a00_0210);
+    }
+
+    #[test]
+    fn rollback_restores_dhcp_lease_and_address() {
+        let mut stack = automatic_stack(false);
+        lease(&mut stack);
+        let previous_ip = stack.config().ip;
+        let previous_settings = stack.current_settings();
+        let token = stack.apply_network(CANDIDATE);
+        assert!(token > 0);
+        assert_eq!(stack.config().ip, 0x0a00_0210);
+
+        stack.set_time(NETWORK_APPLY_TICKS);
+        stack.poll();
+        assert_eq!(stack.config().ip, previous_ip);
+        assert!(stack.has_dhcp_lease());
+        assert_eq!(stack.current_settings(), previous_settings);
+        assert_eq!(stack.confirm_network(token as u64), NETWORK_CONFIRM_EXPIRED);
+    }
+
+    #[test]
+    fn polling_rolls_back_at_the_deadline_and_expires_confirmation() {
+        let mut stack = live_stack();
+        let token = stack.apply_network(CANDIDATE);
+        stack.set_time(5999);
+        stack.poll();
+        assert_eq!(stack.config().ip, 0x0a00_0210);
+        stack.set_time(6000);
+        stack.poll();
+        assert_eq!(stack.current_settings(), NetworkConfig::fixed(ME));
+        assert_eq!(stack.confirm_network(token as u64 + 1), NETWORK_CONFIRM_STALE);
+        assert_eq!(stack.confirm_network(token as u64), NETWORK_CONFIRM_EXPIRED);
+        assert_eq!(stack.confirm_network(token as u64), NETWORK_CONFIRM_MISSING);
+
+        let token = stack.apply_network(CANDIDATE);
+        stack.set_time(12_000);
+        assert_eq!(stack.confirm_network(token as u64 + 1), NETWORK_CONFIRM_STALE);
+        assert_eq!(stack.confirm_network(token as u64), NETWORK_CONFIRM_EXPIRED);
+        assert_eq!(stack.confirm_network(token as u64), NETWORK_CONFIRM_MISSING);
+        assert_eq!(stack.current_settings(), NetworkConfig::fixed(ME));
+    }
+
+    #[test]
+    fn wrong_token_does_not_consume_the_direct_deadline_result() {
+        let mut stack = live_stack();
+        let token = stack.apply_network(CANDIDATE);
+        stack.now = NETWORK_APPLY_TICKS;
+        assert_eq!(stack.confirm_network(token as u64 + 1), NETWORK_CONFIRM_STALE);
+        assert_eq!(stack.confirm_network(token as u64), NETWORK_CONFIRM_EXPIRED);
+        assert_eq!(stack.confirm_network(token as u64), NETWORK_CONFIRM_MISSING);
+        assert_eq!(stack.current_settings(), NetworkConfig::fixed(ME));
+    }
+
+    #[test]
+    fn explicit_reconfiguration_cancels_an_expired_trial_notification() {
+        let mut stack = live_stack();
+        let token = stack.apply_network(CANDIDATE);
+        stack.set_time(NETWORK_APPLY_TICKS);
+        assert_eq!(stack.current_settings(), NetworkConfig::fixed(ME));
+        let replacement = NetworkConfig::fixed(Config { ip: 0x0a00_0218, ..ME });
+        stack.configure_network(replacement);
+        assert_eq!(stack.current_settings(), replacement);
+        assert_eq!(stack.confirm_network(token as u64), NETWORK_CONFIRM_MISSING);
+    }
+
+    #[test]
+    fn time_advancement_rolls_back_before_the_next_operation() {
+        let mut stack = live_stack();
+        stack.apply_network(CANDIDATE);
+        stack.set_time(6000);
+        assert_eq!(stack.current_settings(), NetworkConfig::fixed(ME));
+        assert_eq!(stack.config().ip, ME.ip);
+        assert!(stack.apply_network(OTHER_CANDIDATE) > 0);
+    }
+
+    #[test]
+    fn late_rollback_after_adapter_change_keeps_the_new_adapter() {
+        let mut stack = live_stack();
+        let token = stack.apply_network(CANDIDATE);
+        let replacement = NetworkConfig::fixed(Config {
+            mac: [3; 6],
+            ip: 0x0a00_0220,
+            netmask: 0xffff_ff00,
+            gateway: 0x0a00_0202,
+        });
+        // A target can install the new adapter before cancelling the old trial.
+        stack.configure_network_inner(replacement, true);
+        stack.set_time(NETWORK_APPLY_TICKS);
+        assert_eq!(stack.current_settings(), replacement);
+        assert_eq!(stack.config().mac, replacement.config.mac);
+        assert_eq!(stack.confirm_network(token as u64), NETWORK_CONFIRM_EXPIRED);
     }
 }
