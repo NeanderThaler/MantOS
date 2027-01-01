@@ -30,7 +30,7 @@
 | `log` | Print the retained kernel log with its stored timestamps |
 | `log -f` | Follow new kernel log text until Ctrl+C |
 | `kernel status` | Show active, fallback, candidate, and incoming kernel manifests |
-| `kernel install FILE` | Copy a kernel to `next` with SHA-256 and size, then stage one trial (PC only) |
+| `kernel install FILE` | Stage a kernel for one trial (PC and Galaxy Tab S; refused on Raspberry Pi) |
 | `sd flash FILE SERIAL CAPACITY` | Tablet only: stream a raw image to the confirmed microSD card, print SHA-256, flush and verify it; `SERIAL` accepts decimal or `0x` hexadecimal and `CAPACITY` is sectors. The old `/sd` mount is removed after any possible write; pre-write rejections leave an existing mount intact |
 | `settings [list [START]]` | List all [settings](../settings.md#change-settings), or those whose names begin with `START` |
 | `settings info NAME` | Explain a setting: value, allowed values, default and when it applies |

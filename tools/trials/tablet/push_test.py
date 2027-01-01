@@ -18,7 +18,10 @@ import push
 SPAWN = b"spawn /bin/fileserver"
 INSTALL = b"kernel install /tmp/kernel.img"
 RELOAD = b"kernel reload /tmp/kernel.img "
-SUCCESS = push.INSTALL_SUCCESS + b"\r\nmsh> "
+SUCCESS = (
+    b"kernel: written to the card. It gets one trial start at the next boot "
+    b"from recovery.\r\nmsh> "
+)
 
 
 class FakeShell:
@@ -129,6 +132,7 @@ class PushTests(unittest.TestCase):
     def test_missing_or_ambiguous_install_success_reports_failure(self):
         replies = (
             b"msh> ",
+            b"kernel staged for one trial at next restart\r\nmsh> ",
             SUCCESS.replace(b"\r\nmsh> ", b"\r\nunexpected output\r\nmsh> "),
             push.INSTALL_SUCCESS + b"\r\nkernel: installation failed: disk error\r\nmsh> ",
             b"kernel install could not be verified\r\n" + SUCCESS,

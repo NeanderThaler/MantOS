@@ -166,7 +166,7 @@ To upload the same image and stage it on the prepared card instead, add `--insta
 py tools/trials/tablet/push.py target/tab/tab-system.img TABLET-ADDRESS --env .env --install
 ```
 
-This runs `kernel install FILE`, which writes the image and reads it back. Only the explicit successful shell response is accepted; a rejected, missing or ambiguous response is an error. A successful install stages one trial at the next restart. It does not reload the running kernel, restart the tablet or make the new kernel active.
+This runs `kernel install FILE`, which writes the image and reads it back. The successful shell response is `kernel: written to the card. It gets one trial start at the next boot from recovery.`; `push.py` accepts only this tablet confirmation, not the PC response. A rejected, missing or ambiguous response is an error. A successful install stages one trial at the next restart. It does not reload the running kernel, restart the tablet or make the new kernel active.
 
 `cat /tmp/previous.log` shows the end of the log of the run before, when no LineageOS ran in between: after a reload. It is not kept once that log has grown beyond 256 KiB and wrapped.
 

@@ -297,7 +297,7 @@ fn battery_flow() -> u64 {
     })
 }
 
-/// Writes the tablet kernel at `path` to the card. Returns 1 when written, -1 if
+/// Writes the tablet kernel at `path` to the card. Returns 0 when written, -1 if
 /// it is no tablet kernel, -3 if the card failed, and -7 without prepared files.
 #[cfg(feature = "tab")]
 fn install_kernel(path: u64) -> u64 {
@@ -316,7 +316,7 @@ fn install_kernel(path: u64) -> u64 {
         return u64::MAX;
     }
     match storage::install_kernel(stage, length) {
-        Ok(()) => 1,
+        Ok(()) => 0,
         Err(storage::NotInstalled::Card) => -3i64 as u64,
         Err(storage::NotInstalled::NoFiles) => -7i64 as u64,
     }

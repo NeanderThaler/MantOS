@@ -1570,7 +1570,8 @@ pub fn read_file_range(path: &str, offset: u64, output: &mut [u8]) -> Option<usi
     result.filter(|read| *read <= length)
 }
 
-/// Installs a kernel image as the next PC kernel. Returns zero on success.
+/// Stages a kernel image for one trial at the next restart. Returns zero on
+/// success, -1 on the unsupported Raspberry Pi, or a target-specific error.
 pub fn kernel_install(path: &str) -> i64 {
     let mut buffer = [0u8; PATH_CAPACITY];
     if !path_buffer(path, &mut buffer) {
