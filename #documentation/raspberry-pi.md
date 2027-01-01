@@ -192,6 +192,7 @@ One successful run is not proof for every later build. “Extra offline time” 
 
 | Date | What was tested | Result | Number that matters |
 | --- | --- | --- | --- |
+| 2027-01-01 | Full network and recovery run of the latest-master system image | **Passed** | All checks correct; 201 programs at once; Linux answered after 193 s. Boot files, partition table and p3 unchanged. Image 1,928,856 bytes, `067b0f29d920…` |
 | 2026-12-28 | RTL8188CUS USB register probe ([#283](https://github.com/NeanderThaler/MantOS/issues/283)) | Read passed; Linux and card state restored | `0bda:8176`, hub port 4, `SYS_CFG=0x04400735`; image `cb4fea1af44a…` |
 | 2026-12-28 | RTL8188CUS USB port reset and re-enumeration ([#283](https://github.com/NeanderThaler/MantOS/issues/283)) | Same register value before and after reset; Linux and card state restored | `SYS_CFG=0x04400735` twice; image `7349517185b0…` |
 | 2026-12-28 | RTL8188CUS digital power-up and firmware startup ([#283](https://github.com/NeanderThaler/MantOS/issues/283)) | Firmware ready; Linux and card state restored | Firmware `0x0058` ready at 2.43 s; image `10795dc1afd5…` |
