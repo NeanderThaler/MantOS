@@ -28,6 +28,8 @@ from pc_boot_qemu_test import wait_for_serial
 SCREEN = (1920, 1080)
 FONT = (ROOT / "kernel/shared/assets/spleen-8x16.dat").read_bytes()
 INK = (0xF1, 0xF7, 0xEE)
+BACKGROUND = (0x07, 0x11, 0x0F)
+SELECTION = (0x2B, 0x63, 0x49)
 CURSOR_SHAPE = (
     (0x8000, 0x0000), (0xC000, 0x0000), (0xA000, 0x4000),
     (0x9000, 0x6000), (0x8800, 0x7000), (0x8400, 0x7800),
@@ -312,19 +314,27 @@ def select_layout(machine, directory, layout="de"):
     send_key(machine, "ret")
 
 
+def timed_key_frame(machine, directory, name, key, predicate, timeout=30):
+    started = time.monotonic()
+    send_key(machine, key)
+    picture = wait_picture(machine, directory, name, predicate, timeout=timeout)
+    elapsed_ms = (time.monotonic() - started) * 1000
+    print(f"PASS: {name} frame visible after {elapsed_ms:.0f} ms", flush=True)
+    return picture
+
+
 def run(machine, directory, timeout):
     machine.wait_serial(lambda data: b"K> " in data, "kernel prompt", timeout)
     send_text(machine, "desktop\n")
     machine.wait_serial(lambda data: b"desktop pid=" in data, "desktop start", timeout)
     open_control_panel(machine, directory)
     select_layout(machine, directory)
-    send_key(machine, "ret")  # Open the combo box.
-    wait_picture(machine, directory, "popup", lambda p:
-                 p.has_text(188, 522, "de") and p.has_text(188, 546, "en"))
-    send_key(machine, "down")   # de -> en
-    send_key(machine, "ret")  # Commit en.
-    wait_picture(machine, directory, "selected", lambda p:
-                 p.has_text(192, 494, "en") and p.has_text(240, 474, "de"))
+    timed_key_frame(machine, directory, "popup", "ret", lambda p:
+                    p.has_text(188, 522, "de") and p.has_text(188, 546, "en"))
+    timed_key_frame(machine, directory, "highlight", "down", lambda p:
+                    p.pixel(300, 530) == BACKGROUND and p.pixel(300, 554) == SELECTION)
+    timed_key_frame(machine, directory, "selected", "ret", lambda p:
+                    p.has_text(192, 494, "en") and p.has_text(240, 474, "de"))
     send_key(machine, "tab")
     send_key(machine, "ret")  # Save.
     wait_picture(machine, directory, "saved", lambda p:
