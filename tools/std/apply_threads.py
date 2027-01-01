@@ -75,13 +75,54 @@ TLS = r'''use crate::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 pub type Key = usize;
 
-const MAX_KEYS: usize = 64;
+const PAGE_SIZE: usize = 4096;
+const WORD: usize = core::mem::size_of::<usize>();
+const BLOCK_HEADER: usize = 2 * WORD;
+const ACTIVE: usize = usize::MAX;
+const FREE_SLOT: usize = usize::MAX;
+
+/// A page-backed bump allocator for TLS metadata.  It uses syscalls directly,
+/// so creating a TLS key never enters the global allocator or TLS itself.
+#[repr(C)]
+struct Block {
+    next: AtomicUsize,
+    used: usize,
+}
+
+/// The first word remains the thread pointer value expected by the kernel.
+/// The other words point to this thread's blocks and value slots.
+#[repr(C)]
+struct TlsHeader {
+    _self_pointer: AtomicUsize,
+    blocks: AtomicUsize,
+    slots: AtomicUsize,
+}
+
+#[repr(C)]
+struct KeyEntry {
+    key: usize,
+    dtor: AtomicUsize,
+    next_free: AtomicUsize,
+    next: AtomicUsize,
+}
+
+#[repr(C)]
+struct ValueSlot {
+    key: usize,
+    value: AtomicUsize,
+    next: AtomicUsize,
+}
+
 static NEXT_KEY: AtomicUsize = AtomicUsize::new(1);
-static FREE_KEYS: [AtomicUsize; MAX_KEYS] = [const { AtomicUsize::new(0) }; MAX_KEYS];
-static FREE_COUNT: AtomicUsize = AtomicUsize::new(0);
+static FREE_KEYS: AtomicUsize = AtomicUsize::new(0);
+static KEY_ENTRIES: AtomicUsize = AtomicUsize::new(0);
+static KEY_BLOCKS: AtomicUsize = AtomicUsize::new(0);
 static KEY_LOCK: AtomicU32 = AtomicU32::new(0);
-static MAIN_VALUES: [AtomicUsize; MAX_KEYS] = [const { AtomicUsize::new(0) }; MAX_KEYS];
-static DTORS: [AtomicUsize; MAX_KEYS] = [const { AtomicUsize::new(0) }; MAX_KEYS];
+static MAIN_HEADER: TlsHeader = TlsHeader {
+    _self_pointer: AtomicUsize::new(0),
+    blocks: AtomicUsize::new(0),
+    slots: AtomicUsize::new(0),
+};
 
 fn lock_keys() {
     while KEY_LOCK
@@ -112,86 +153,253 @@ fn thread_pointer() -> usize {
     pointer
 }
 
-fn storage() -> *mut AtomicUsize {
+fn storage() -> *mut TlsHeader {
     let number = crate::sys::mantos::call1(131, 0) as i64;
     if number < 0x4000_0000 {
-        return MAIN_VALUES.as_ptr() as *mut AtomicUsize;
+        return core::ptr::addr_of!(MAIN_HEADER) as *mut TlsHeader;
     }
     let pointer = thread_pointer();
     if pointer == 0 {
-        MAIN_VALUES.as_ptr() as *mut AtomicUsize
+        core::ptr::addr_of!(MAIN_HEADER) as *mut TlsHeader
     } else {
-        pointer as *mut AtomicUsize
+        pointer as *mut TlsHeader
     }
 }
 
-fn index(key: Key) -> usize {
-    if key == 0 || key >= MAX_KEYS {
+fn find_entry(key: Key) -> *mut KeyEntry {
+    let mut entry = KEY_ENTRIES.load(Ordering::Acquire);
+    while entry != 0 {
+        let pointer = entry as *mut KeyEntry;
+        if unsafe { (*pointer).key } == key {
+            return pointer;
+        }
+        entry = unsafe { (*pointer).next.load(Ordering::Acquire) };
+    }
+    rtabort!("invalid MantOS TLS key");
+}
+
+fn index(key: Key) -> Key {
+    if key == 0 || key >= NEXT_KEY.load(Ordering::Acquire) {
         rtabort!("invalid MantOS TLS key");
     }
+    let _ = find_entry(key);
     key
+}
+
+/// Allocates a word-aligned object from a page-backed block list.  The caller
+/// serializes KEY_BLOCKS with KEY_LOCK; each thread serializes its own list.
+fn alloc_words(blocks: &AtomicUsize, size: usize) -> *mut u8 {
+    let Some(size) = size
+        .checked_add(WORD - 1)
+        .map(|size| size & !(WORD - 1))
+    else {
+        rtabort!("MantOS TLS allocation failed");
+    };
+    if size == 0 || size > PAGE_SIZE - BLOCK_HEADER {
+        rtabort!("MantOS TLS allocation failed");
+    }
+
+    let mut block = blocks.load(Ordering::Acquire);
+    while block != 0 {
+        let pointer = block as *mut Block;
+        let used = unsafe { (*pointer).used };
+        if used <= PAGE_SIZE - size {
+            unsafe { (*pointer).used = used + size };
+            return (block + used) as *mut u8;
+        }
+        block = unsafe { (*pointer).next.load(Ordering::Acquire) };
+    }
+
+    let memory = crate::sys::mantos::call1(49, PAGE_SIZE);
+    if memory <= 0 {
+        rtabort!("MantOS TLS allocation failed");
+    }
+    let pointer = memory as usize as *mut Block;
+    unsafe {
+        (*pointer).next.store(blocks.load(Ordering::Relaxed), Ordering::Relaxed);
+        (*pointer).used = BLOCK_HEADER + size;
+    }
+    blocks.store(pointer as usize, Ordering::Release);
+    (memory as usize + BLOCK_HEADER) as *mut u8
+}
+
+fn new_key_entry(key: Key) -> *mut KeyEntry {
+    let entry = alloc_words(&KEY_BLOCKS, core::mem::size_of::<KeyEntry>()) as *mut KeyEntry;
+    unsafe {
+        (*entry).key = key;
+        (*entry).dtor.store(0, Ordering::Relaxed);
+        (*entry).next_free.store(ACTIVE, Ordering::Relaxed);
+        (*entry).next.store(KEY_ENTRIES.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
+    KEY_ENTRIES.store(entry as usize, Ordering::Release);
+    entry
 }
 
 pub fn create(dtor: Option<unsafe extern "C" fn(*mut u8)>) -> Key {
     lock_keys();
-    let key = if FREE_COUNT.load(Ordering::Relaxed) != 0 {
-        let count = FREE_COUNT.load(Ordering::Relaxed) - 1;
-        FREE_COUNT.store(count, Ordering::Relaxed);
-        FREE_KEYS[count].load(Ordering::Relaxed)
+    let key = if FREE_KEYS.load(Ordering::Relaxed) != 0 {
+        let key = FREE_KEYS.load(Ordering::Relaxed);
+        let entry = find_entry(key);
+        let next = unsafe { (*entry).next_free.load(Ordering::Relaxed) };
+        FREE_KEYS.store(next, Ordering::Relaxed);
+        unsafe { (*entry).next_free.store(ACTIVE, Ordering::Relaxed) };
+        key
     } else {
-        let key = NEXT_KEY.fetch_add(1, Ordering::Relaxed);
-        index(key);
+        let key = NEXT_KEY.load(Ordering::Relaxed);
+        if key == 0 {
+            rtabort!("invalid MantOS TLS key");
+        }
+        let Some(next) = key.checked_add(1) else {
+            rtabort!("MantOS TLS keys exhausted");
+        };
+        let _ = new_key_entry(key);
+        NEXT_KEY.store(next, Ordering::Release);
         key
     };
-    DTORS[key].store(dtor.map_or(0, |function| function as usize), Ordering::Release);
+    let entry = find_entry(key);
+    unsafe {
+        (*entry).dtor.store(
+            dtor.map_or(0, |function| function as usize),
+            Ordering::Release,
+        )
+    };
     unlock_keys();
     key
 }
 
+fn slot_for(header: *mut TlsHeader, key: Key) -> *mut ValueSlot {
+    let mut slot = unsafe { (*header).slots.load(Ordering::Acquire) };
+    while slot != 0 {
+        let pointer = slot as *mut ValueSlot;
+        if unsafe { (*pointer).key } == key {
+            return pointer;
+        }
+        slot = unsafe { (*pointer).next.load(Ordering::Acquire) };
+    }
+    core::ptr::null_mut()
+}
+
+fn free_slot(header: *mut TlsHeader) -> *mut ValueSlot {
+    let mut slot = unsafe { (*header).slots.load(Ordering::Acquire) };
+    while slot != 0 {
+        let pointer = slot as *mut ValueSlot;
+        if unsafe { (*pointer).key } == FREE_SLOT {
+            return pointer;
+        }
+        slot = unsafe { (*pointer).next.load(Ordering::Acquire) };
+    }
+    core::ptr::null_mut()
+}
+
+fn set_value(header: *mut TlsHeader, key: Key, value: *mut u8) {
+    let mut slot = slot_for(header, key);
+    if slot.is_null() && !value.is_null() {
+        slot = free_slot(header);
+    }
+    if !slot.is_null() {
+        unsafe {
+            (*slot).value.store(0, Ordering::Relaxed);
+            (*slot).key = key;
+            (*slot).value.store(value as usize, Ordering::Release);
+        }
+        return;
+    }
+    if value.is_null() {
+        return;
+    }
+
+    let blocks = unsafe { &(*header).blocks };
+    slot = alloc_words(blocks, core::mem::size_of::<ValueSlot>()) as *mut ValueSlot;
+    unsafe {
+        (*slot).key = key;
+        (*slot).value.store(value as usize, Ordering::Release);
+        (*slot).next.store((*header).slots.load(Ordering::Relaxed), Ordering::Relaxed);
+        (*header).slots.store(slot as usize, Ordering::Release);
+    }
+}
+
 pub unsafe fn destroy(key: Key) {
     let key = index(key);
+    let header = storage();
+    let slot = slot_for(header, key);
+    if !slot.is_null() {
+        unsafe {
+            (*slot).value.store(0, Ordering::Release);
+            (*slot).key = FREE_SLOT;
+        }
+    }
+
+    lock_keys();
+    let entry = find_entry(key);
     // LazyKey may lose a creation race. Only its value in this thread is
     // discarded; the winning key keeps its process-wide destructor entry.
-    unsafe { (*storage().add(key)).store(0, Ordering::Release) };
-    lock_keys();
-    let count = FREE_COUNT.load(Ordering::Relaxed);
-    if count < MAX_KEYS {
-        FREE_KEYS[count].store(key, Ordering::Relaxed);
-        FREE_COUNT.store(count + 1, Ordering::Relaxed);
+    if unsafe { (*entry).next_free.load(Ordering::Acquire) } == ACTIVE {
+        let head = FREE_KEYS.load(Ordering::Relaxed);
+        unsafe { (*entry).next_free.store(head, Ordering::Relaxed) };
+        FREE_KEYS.store(key, Ordering::Release);
     }
     unlock_keys();
 }
 
 pub unsafe fn set(key: Key, value: *mut u8) {
-    unsafe { (*storage().add(index(key))).store(value as usize, Ordering::Release) };
+    let key = index(key);
+    set_value(storage(), key, value);
 }
 
 pub unsafe fn get(key: Key) -> *mut u8 {
-    unsafe { (*storage().add(index(key))).load(Ordering::Acquire) as *mut u8 }
+    let key = index(key);
+    let slot = slot_for(storage(), key);
+    if slot.is_null() {
+        core::ptr::null_mut()
+    } else {
+        unsafe { (*slot).value.load(Ordering::Acquire) as *mut u8 }
+    }
 }
 
-/// Runs key destructors until no values remain, then performs Rust runtime
-/// cleanup.  The key-based guard uses the same deferred rounds as pthread TLS.
-pub fn run() {
-    for _ in 0..MAX_KEYS + 2 {
-        let mut any = false;
-        let count = NEXT_KEY.load(Ordering::Acquire).min(MAX_KEYS);
-        for key in 1..count {
-            let value = unsafe { (*storage().add(key)).swap(0, Ordering::AcqRel) };
-            if value == 0 {
-                continue;
-            }
+fn run_round(header: *mut TlsHeader) -> bool {
+    let mut any = false;
+    let mut slot = unsafe { (*header).slots.load(Ordering::Acquire) };
+    while slot != 0 {
+        let pointer = slot as *mut ValueSlot;
+        let next = unsafe { (*pointer).next.load(Ordering::Acquire) };
+        let value = unsafe { (*pointer).value.swap(0, Ordering::AcqRel) };
+        if value != 0 {
             any = true;
-            let dtor = DTORS[key].load(Ordering::Acquire);
+            let key = unsafe { (*pointer).key };
+            let entry = find_entry(key);
+            let dtor = unsafe { (*entry).dtor.load(Ordering::Acquire) };
             if dtor != 0 {
-                let dtor: unsafe extern "C" fn(*mut u8) = unsafe {
-                    core::mem::transmute(dtor)
-                };
+                let dtor: unsafe extern "C" fn(*mut u8) =
+                    unsafe { core::mem::transmute(dtor) };
                 unsafe { dtor(value as *mut u8) };
             }
         }
-        if !any {
+        slot = next;
+    }
+    any
+}
+
+fn free_blocks(header: *mut TlsHeader) {
+    let blocks = unsafe { (*header).blocks.swap(0, Ordering::AcqRel) };
+    unsafe { (*header).slots.store(0, Ordering::Release) };
+    let mut block = blocks;
+    while block != 0 {
+        let pointer = block as *mut Block;
+        let next = unsafe { (*pointer).next.load(Ordering::Relaxed) };
+        let _ = crate::sys::mantos::call2(50, block, PAGE_SIZE);
+        block = next;
+    }
+}
+
+/// Runs key destructors until no values remain, then performs Rust runtime
+/// cleanup.  New slots and destructor rounds are discovered dynamically.
+pub fn run() {
+    let rounds = NEXT_KEY.load(Ordering::Acquire).saturating_add(2);
+    for _ in 0..rounds {
+        let header = storage();
+        if !run_round(header) {
             crate::rt::thread_cleanup();
+            free_blocks(header);
             return;
         }
     }
@@ -226,6 +434,15 @@ struct Call {
     init: *mut ThreadInit,
     join: usize,
     tls: usize,
+}
+
+/// Keep this three-word header in sync with the dynamic TLS implementation.
+fn initialize_tls(tls: usize) {
+    unsafe {
+        (tls as *mut usize).write(tls);
+        (tls as *mut usize).add(1).write(0);
+        (tls as *mut usize).add(2).write(0);
+    }
 }
 
 pub struct Thread {
@@ -402,12 +619,7 @@ fn start_reaper() {
     }
     let stack = mapping + 2 * PAGE_SIZE;
     let tls = mapping + 3 * core::mem::size_of::<usize>();
-    unsafe {
-        (tls as *mut usize).write(tls);
-        for index in 1..64 {
-            (tls as *mut usize).add(index).write(0);
-        }
-    }
+    initialize_tls(tls);
     let start = Start {
         entry: reaper_start_entry(),
         stack_top: stack + stack_bytes,
@@ -452,10 +664,7 @@ impl Thread {
                 join,
                 tls,
             });
-            (tls as *mut usize).write(tls);
-            for index in 1..64 {
-                (tls as *mut usize).add(index).write(0);
-            }
+            initialize_tls(tls);
             (join as *mut u32).write(1);
         }
         let start = Start {
