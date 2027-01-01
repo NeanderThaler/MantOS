@@ -134,8 +134,7 @@ PING_RS_SOURCES = $(wildcard $(PING_DIR)/src/*.rs) $(SDK_SOURCES)
 
 FETCH_DIR = programs/fetch
 FETCH_ELF = $(FETCH_DIR)/target/x86_64-unknown-none/release/fetch
-FETCH_ENTRY = $(FETCH_DIR)/target/entry.o
-FETCH_RS_SOURCES = $(wildcard $(FETCH_DIR)/src/*.rs) $(SDK_SOURCES)
+FETCH_RS_SOURCES = $(wildcard $(FETCH_DIR)/src/*.rs $(FETCH_DIR)/../sdk/src/*.rs) $(FETCH_DIR)/Cargo.toml $(FETCH_DIR)/Cargo.lock $(FETCH_DIR)/.cargo/config.toml tools/std/https_build.sh tools/std/mantos.patch tools/std/apply_threads.py tools/std/apply_unwind.py $(FETCH_DIR)/../sdk/linker_large.ld tools/std/x86_64-unknown-mantos.json $(SDK_SOURCES)
 
 LOAD_DIR = programs/load
 LOAD_ELF = $(LOAD_DIR)/target/x86_64-unknown-none/release/load
@@ -150,6 +149,10 @@ DEMO_RS_SOURCES = $(wildcard $(DEMO_DIR)/src/*.rs) $(SDK_SOURCES)
 WEBSERVER_DIR = programs/webserver
 WEBSERVER_ELF = $(WEBSERVER_DIR)/target/x86_64-unknown-none/release/webserver
 WEBSERVER_ENTRY = $(WEBSERVER_DIR)/target/entry.o
+
+REVERSEPROXY_DIR = programs/reverseproxy
+REVERSEPROXY_ELF = $(REVERSEPROXY_DIR)/target/x86_64-unknown-none/release/reverseproxy
+REVERSEPROXY_RS_SOURCES = $(wildcard $(REVERSEPROXY_DIR)/src/*.rs $(REVERSEPROXY_DIR)/tests/*.rs) $(REVERSEPROXY_DIR)/Cargo.toml $(REVERSEPROXY_DIR)/Cargo.lock
 
 FILESERVER_DIR = programs/fileserver
 FILESERVER_ELF = $(FILESERVER_DIR)/target/x86_64-unknown-none/release/fileserver
@@ -517,12 +520,8 @@ $(PING_ELF): $(PING_RS_SOURCES) $(PING_ENTRY) $(PING_DIR)/../sdk/linker.ld $(PIN
 .PHONY: fetch_image
 fetch_image: $(FETCH_ELF)
 
-$(FETCH_ENTRY): $(FETCH_DIR)/../sdk/src/entry.asm
-	mkdir -p $(FETCH_DIR)/target
-	nasm -f elf64 $< -o $@
-
-$(FETCH_ELF): $(FETCH_RS_SOURCES) $(FETCH_ENTRY) $(FETCH_DIR)/../sdk/linker.ld $(FETCH_DIR)/Cargo.toml $(FETCH_DIR)/.cargo/config.toml
-	cd $(FETCH_DIR) && cargo build --release --locked --features alloc
+$(FETCH_ELF): $(FETCH_RS_SOURCES)
+	cd $(FETCH_DIR) && MANTOS_HTTPS_CRATE=$(CURDIR)/$(FETCH_DIR) MANTOS_HTTPS_BIN=fetch MANTOS_HTTPS_OUTPUT=$(CURDIR)/$(FETCH_ELF) bash ../../tools/std/https_build.sh x86_64-unknown-mantos build
 
 .PHONY: load_image
 load_image: $(LOAD_ELF)
@@ -554,6 +553,12 @@ $(WEBSERVER_ENTRY): $(WEBSERVER_DIR)/../sdk/src/entry.asm
 
 $(WEBSERVER_ELF): $(WEBSERVER_ENTRY) $(WEBSERVER_DIR)/../sdk/linker_large.ld $(WEBSERVER_DIR)/Cargo.toml $(WEBSERVER_DIR)/.cargo/config.toml
 	cd $(WEBSERVER_DIR) && cargo build --release --locked
+
+.PHONY: reverseproxy_image $(REVERSEPROXY_ELF)
+reverseproxy_image: $(REVERSEPROXY_ELF)
+
+$(REVERSEPROXY_ELF): $(REVERSEPROXY_RS_SOURCES) $(REVERSEPROXY_DIR)/build_std.py
+	python3 $(REVERSEPROXY_DIR)/build_std.py x86_64-unknown-mantos $@
 
 .PHONY: fileserver_image
 fileserver_image: $(FILESERVER_ELF)
@@ -632,6 +637,10 @@ qemu-ipv6-check: boot_stage1 boot_stage2 bootkernel copystuff
 	python3 tools/ipv6_user_qemu_test.py --network "$(QEMU_USER_NET)"
 	python3 tools/std/ipv6.py --disk mantoshdd.img
 
+.PHONY: qemu-reverseproxy-check
+qemu-reverseproxy-check: boot_stage1 boot_stage2 bootkernel copystuff
+	python3 tools/reverseproxy_qemu.py --disk mantoshdd.img --kernel kernel/x64/kernel64.bin --mcopy mcopy
+
 runMant: boot_stage1 boot_stage2 bootkernel copystuff
 	qemu-system-x86_64 -hda mantoshdd.img -serial file:serial.log $(QEMU_NETWORK)
 
@@ -696,6 +705,7 @@ clean:
 	rm -f $(LOAD_ENTRY)
 	cd $(WEBSERVER_DIR) && cargo clean
 	rm -f $(WEBSERVER_ENTRY)
+	rm -rf $(REVERSEPROXY_DIR)/target
 	cd $(FILESERVER_DIR) && cargo clean
 	rm -f $(FILESERVER_ENTRY)
 	cd $(TELNETD_DIR) && cargo clean

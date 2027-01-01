@@ -263,9 +263,11 @@ pub trait Target: Threads + ProgramMemory {
         arguments: &dyn TextSource,
         environment: &dyn TextSource,
         working_directory: Option<&str>,
+        path: &str,
     ) -> Result<crate::process::Arguments, i32> {
         if arguments.len() > crate::process::ARGUMENT_BYTES
             || environment.len() > crate::process::ARGUMENT_BYTES
+            || path.len() >= crate::process::EXECUTABLE_PATH_CAPACITY
             || working_directory
                 .is_some_and(|path| path.len() >= crate::process::WORKING_DIRECTORY_CAPACITY)
         {
@@ -301,6 +303,16 @@ pub trait Target: Threads + ProgramMemory {
         copy_source(arguments, base)?;
         let environment_base = base + arguments.len() as u64;
         copy_source(environment, environment_base)?;
+        let executable = environment_base + environment.len() as u64;
+        if !Self::write_process_context(process, executable, path.as_bytes())
+            || !Self::write_process_context(
+                process,
+                executable + path.len() as u64,
+                b"\0",
+            )
+        {
+            return Err(ERROR_NO_MEMORY);
+        }
         let directory_length = if let Some(path) = working_directory {
             let length = path.len();
             let mut bytes = [0; crate::process::WORKING_DIRECTORY_CAPACITY];
@@ -867,12 +879,19 @@ fn start_held<T: Target>(
         .then(T::current_process)
         .flatten()
         .map(|index| locked::<T, _>(|table| *table.get(index)));
+    // The filesystem loader treats a launch path without a leading slash as root-relative.
+    let mut executable = [0; crate::process::EXECUTABLE_PATH_CAPACITY];
+    let executable_length = crate::process::normalize_executable_path(path, "/", &mut executable)
+        .ok_or(ERROR_INVALID)?;
+    let launch_path = core::str::from_utf8(&executable[..executable_length])
+        .map_err(|_| ERROR_INVALID)?;
     let arguments = T::write_context(
         &mut memory,
         parent_record.as_ref(),
         arguments,
         environment,
         working_directory,
+        launch_path,
     );
     let arguments = arguments.inspect_err(|_| T::free_memory(&memory))?;
     let arguments = Some(arguments);
@@ -1890,7 +1909,10 @@ pub(crate) mod tests {
                 assert_eq!(kill::<Self>(id), Ok(()));
                 machine(|machine| machine.current = current);
             }
-            if path != "/bin/good" && !path.starts_with("/MantOS/kernel/current/") {
+            if path != "/bin/good"
+                && path != "bin/good"
+                && !path.starts_with("/MantOS/kernel/current/")
+            {
                 return Err(ERROR_NOT_FOUND);
             }
             let pages = Process {
@@ -2057,6 +2079,16 @@ pub(crate) mod tests {
             let stored = *table.arguments(index).unwrap();
             let process = table.get(index);
             assert_eq!(process.context_pages, 3);
+            let mut executable = [0; crate::process::EXECUTABLE_PATH_CAPACITY];
+            let path_length = b"/bin/good".len();
+            let executable_address = stored.executable_address::<Machine>(process).unwrap();
+            assert!(Machine::read_context(
+                process,
+                executable_address,
+                &mut executable[..=path_length]
+            ));
+            assert_eq!(&executable[..path_length], b"/bin/good");
+            assert_eq!(executable[path_length], 0);
             let mut output = std::vec![0; 6000];
             for (index, text) in arguments.iter().enumerate() {
                 let length = stored.get::<Machine>(process, index, &mut output);
@@ -2067,6 +2099,21 @@ pub(crate) mod tests {
             let of_environment =
                 |index| stored.length::<Machine>(process, stored.environment_address, 2, index);
             assert_eq!([0, 1, 2].map(of_environment), [Some(6), Some(5000), None]);
+        });
+    }
+
+    #[test]
+    fn root_relative_launch_paths_are_retained_as_absolute_paths() {
+        let id = start::<Machine>("bin/good", &[]).unwrap();
+        locked::<Machine, _>(|table| {
+            let index = table.find(id).unwrap();
+            let stored = *table.arguments(index).unwrap();
+            let process = table.get(index);
+            let address = stored.executable_address::<Machine>(process).unwrap();
+            let mut output = [0; crate::process::EXECUTABLE_PATH_CAPACITY];
+            assert!(Machine::read_context(process, address, &mut output));
+            let length = output.iter().position(|byte| *byte == 0).unwrap();
+            assert_eq!(&output[..length], b"/bin/good");
         });
     }
 
