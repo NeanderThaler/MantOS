@@ -12,6 +12,7 @@ unset CARGO_TARGET_DIR
 tree=$(realpath "$1") || exit 1
 mode=${2:-quick}
 [ -f "$tree/Makefile" ] || { echo "no MantOS worktree: $tree"; exit 1; }
+[ -f "$tree/programs/sdk/Cargo.toml" ] || { echo "programs missing: run 'git submodule update --init' in $tree"; exit 1; }
 C=$W/checks/$(basename "$tree")
 mkdir -p "$C"
 # Two checks of the same worktree would disturb each other.
