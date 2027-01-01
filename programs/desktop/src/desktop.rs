@@ -811,6 +811,7 @@ pub fn run(mut info: sdk::GraphicsInfo) -> ! {
     let mut canvas = Canvas::new(info, Kernel);
     canvas.scale = desktop.scale;
     let mut painted: Option<Summary> = None;
+    let mut last_present = sdk::ticks();
     let mut event = sdk::MouseEvent::EMPTY;
     while sdk::mouse_event(&mut event) {}
 
@@ -855,12 +856,19 @@ pub fn run(mut info: sdk::GraphicsInfo) -> ! {
             }
             desktop.scene.gui_painted(damage);
         }
-        // Moving the cursor also shows what was painted.
         let moved = cursor != (desktop.cursor_x, desktop.cursor_y);
-        if (moved || !damage.is_empty())
-            && !sdk::graphics_cursor(desktop.cursor_x, desktop.cursor_y, color)
-        {
+        let now = sdk::ticks();
+        let heartbeat = now - last_present >= 200;
+        if moved || !damage.is_empty() {
+            // Moving the cursor also shows what was painted.
+            if !sdk::graphics_cursor(desktop.cursor_x, desktop.cursor_y, color) {
+                sdk::exit(1);
+            }
+        } else if heartbeat && !sdk::graphics_present() {
             sdk::exit(1);
+        }
+        if moved || !damage.is_empty() || heartbeat {
+            last_present = now;
         }
         sdk::wait_event(REFRESH_TICKS);
     }

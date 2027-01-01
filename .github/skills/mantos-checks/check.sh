@@ -48,7 +48,7 @@ host_checks() {
   run "PC kernel" make kernel64_image
   case "$mode" in pc-boot|pc-regression|pc-http) return ;; esac
   run "documentation and system calls" bash tools/run_tests.sh docs
-  for image in --system --selftest; do
+  for image in --system --selftest --desktop; do
     run "Pi kernel $image" env CARGO_TARGET_DIR="$C/target/arm" python3 kernel/arm/rust/build.py $image
   done
   run "tablet kernel" python3 kernel/arm/tab/build.py --system
@@ -185,7 +185,7 @@ auto_checks() {
     run "PC kernel" make kernel64_image
   fi
   if want pi-build; then
-    for image in --system --selftest; do
+    for image in --system --selftest --desktop; do
       run "Pi kernel $image" env CARGO_TARGET_DIR="$C/target/arm" python3 kernel/arm/rust/build.py $image
     done
     run "tablet kernel" python3 kernel/arm/tab/build.py --system
