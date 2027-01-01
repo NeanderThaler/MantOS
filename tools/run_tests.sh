@@ -78,7 +78,7 @@ rust_host_tests() {
     local wrapper=
     case "$directory" in
         kernel/shared|kernel/x64)
-            wrapper="$ROOT/tools/rustc_kernel_warnings.sh"
+            wrapper="$ROOT/tools/rustc/rustc_kernel_warnings.sh"
             chmod +x "$wrapper"
             ;;
     esac
@@ -95,19 +95,21 @@ arm_host_tests() (
     mkdir -p "$ROOT/target" || exit 1
     work=$(mktemp -d "$ROOT/target/arm-host-tests.XXXXXX") || exit 1
     trap 'rm -rf "$work"' EXIT
-    mkdir -p "$work/kernel/arm/rust" "$work/kernel/shared" "$work/drivers/rtl8188cus" || exit 1
+    mkdir -p "$work/kernel/arm/rust" "$work/kernel/shared" "$work/drivers/rtl8188cus" "$work/abi" || exit 1
     cp -R "$ROOT/drivers/rtl8188cus/src" "$ROOT/drivers/rtl8188cus/Cargo.toml" \
         "$work/drivers/rtl8188cus/" || exit 1
     cp -R "$ROOT/kernel/arm/rust/src" "$ROOT/kernel/arm/rust/tests" \
         "$work/kernel/arm/rust/" || exit 1
     cp "$ROOT/kernel/arm/rust/Cargo.toml" "$ROOT/kernel/arm/rust/Cargo.lock" \
-        "$work/kernel/arm/rust/" || exit 1
+        "$ROOT/kernel/arm/rust/build.rs" "$work/kernel/arm/rust/" || exit 1
     cp -R "$ROOT/kernel/shared/src" "$ROOT/kernel/shared/assets" \
         "$work/kernel/shared/" || exit 1
     cp "$ROOT/kernel/shared/Cargo.toml" "$ROOT/kernel/shared/Cargo.lock" \
         "$work/kernel/shared/" || exit 1
+    cp -R "$ROOT/abi/src" "$ROOT/abi/Cargo.toml" "$ROOT/abi/Cargo.lock" \
+        "$work/abi/" || exit 1
     mkdir -p "$work/kernel/arm/rust/tools" || exit 1
-    cp "$ROOT/tools/mlgr_decode.py" "$ROOT/tools/mlgr_slot_decode.py" \
+    cp "$ROOT/tools/misc/mlgr_decode.py" "$ROOT/tools/misc/mlgr_slot_decode.py" \
         "$work/kernel/arm/rust/tools/" || exit 1
 
     # Host tests need the library and integration tests, not firmware bins.
@@ -123,18 +125,21 @@ text = text.replace("publish = false", "publish = false\nautobins = false", 1)
 path.write_text(text, encoding="utf-8")
 PY
     cd "$work/kernel/arm/rust" || exit 1
+    chmod +x "$ROOT/tools/rustc/rustc_kernel_warnings.sh" || exit 1
     CARGO_TARGET_DIR="$work/target" MANTOS_TEST_OUTPUT_DIR="$work/test-output" \
+        env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS -u RUSTC_WRAPPER \
+        RUSTC_WORKSPACE_WRAPPER="$ROOT/tools/rustc/rustc_kernel_warnings.sh" \
         cargo +nightly-2026-12-01 test --locked --no-fail-fast
 )
 
 run_unit() {
     run_item unit/kernel/shared rust_host_tests kernel/shared
     run_item unit/kernel/x64 rust_host_tests kernel/x64
-    run_item unit/kernel/warning-wrapper python3 -m unittest tools.rustc_kernel_warnings_test
+    run_item unit/kernel/warning-wrapper python3 -m unittest tools.rustc.rustc_kernel_warnings_test
     run_item unit/drivers/qca9377 rust_host_tests drivers/qca9377
     run_item unit/drivers/rtl8188cus rust_host_tests drivers/rtl8188cus
-    run_item unit/pc-boot python3 tools/pc_boot_test.py
-    run_item unit/boot-size python3 -m unittest tools/check_boot_sizes_test.py
+    run_item unit/pc-boot python3 tools/qemu/pc_boot_test.py
+    run_item unit/boot-size python3 -m unittest tools/checks/pc/check_boot_sizes_test.py
 
     # Include every program crate that currently declares Rust tests.
     local manifest directory name
@@ -150,8 +155,8 @@ run_unit() {
     run_item unit/programs/sdk/python \
         python3 -m unittest discover -s programs/sdk/tests -p 'test_*.py'
     run_item unit/kernel/arm/rust-host arm_host_tests
-    run_item unit/kernel/arm/tab/push \
-        python3 -m unittest discover -s kernel/arm/tab -p 'push_test.py'
+    run_item unit/tools/trials/tablet/push \
+        python3 -m unittest discover -s tools/trials/tablet -p 'push_test.py'
 }
 
 run_pc_build() {
@@ -162,23 +167,38 @@ run_pc_build() {
     done
 }
 
+arm_fetch_build() {
+    # Build only the optional std binary, without configuring the Wi-Fi trial image.
+    python3 -c '
+import os
+import runpy
+from pathlib import Path
+
+build = runpy.run_path("tools/build/arm_build.py")
+directory = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "kernel"
+build["build_fetch"](directory)
+'
+}
+
 run_pi_build() {
-    run_item pi-build/system python3 kernel/arm/rust/build.py --system
-    run_item pi-build/selftest python3 kernel/arm/rust/build.py --selftest
+    run_item pi-build/fetch arm_fetch_build
+    run_item pi-build/system python3 tools/build/arm_build.py --system
+    run_item pi-build/selftest python3 tools/build/arm_build.py --selftest
     # The tablet shares the code of the ARM kernel.
-    run_item pi-build/tablet python3 kernel/arm/tab/build.py --system
+    run_item pi-build/tablet python3 tools/build/tablet_build.py --system
 }
 
 run_docs() {
-    run_item docs/disk-manifest python3 tools/make_disk.py --check-manifest
-    run_item docs/syscall-abi python3 tools/check_syscall_abi.py
+    run_item docs/disk-manifest python3 tools/misc/make_disk.py --check-manifest
+    run_item docs/syscall-abi python3 tools/checks/pc/check_syscall_abi.py
     run_item docs/python-tools env PYTHONPATH="tools${PYTHONPATH:+:$PYTHONPATH}" \
         python3 -m unittest \
-        tools.check_results_test tools.conformance_test tools.make_disk_test tools.mlgr_decode_test tools.mlgr_log_prepare_test \
-        tools.mlgr_slot_decode_test tools.pi_boot_trace_test tools.pi_diagnostics_test \
-        tools.pi_launch_test tools.pi_preflight_test tools.pi_trial_test \
-        tools.pi_wire_test_test tools.pi_native_log_test tools.qemu_network_probe_test tools.qemu_regression_test \
-        tools.select_tests_test tools.pi_stick_test tools.qca9377_firmware_test
+        tools.check_results_test tools.misc.conformance_test tools.misc.make_disk_test tools.misc.mlgr_decode_test tools.misc.mlgr_log_prepare_test \
+        tools.qemu.control_panel_qemu_test_test \
+        tools.misc.mlgr_slot_decode_test tools.pi.pi_boot_trace_test tools.pi.pi_diagnostics_test \
+        tools.pi.pi_launch_test tools.pi.pi_preflight_test tools.pi.pi_trial_test \
+        tools.pi.pi_wire_test_test tools.pi.pi_native_log_test tools.qemu.qemu_network_probe_test tools.qemu.qemu_regression_test \
+        tools.select_tests_test tools.pi.pi_stick_test tools.build.qca9377_firmware_test
     run_item docs/validate python3 '#documentation/validate_docs.py'
     run_item docs/viewer-tests python3 '#documentation/viewer/docs_service_test.py'
 }

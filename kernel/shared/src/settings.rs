@@ -4,21 +4,16 @@ use core::fmt::Write;
 use core::ptr::addr_of_mut;
 
 use crate::files::FileSystem;
-use crate::keyboard_layout::Layout;
 use crate::process::MAX_ARGUMENTS;
 use crate::runtime::{self, Target};
-use crate::yaml::{self, Value};
 
-pub const KEYBOARD: &str = "/MantOS/conf/keyboard.yml";
-pub const NETWORK: &str = "/MantOS/conf/network.yml";
-pub const STARTUP: &str = "/MantOS/conf/startup.yml";
-pub const USB: &str = "/MantOS/conf/usb.yml";
-/// Which module gets which USB device.
-pub const DEVICES: &str = "/MantOS/conf/devices.yml";
+use mantos_abi::config::parse_programs;
+pub use mantos_abi::config::{
+    check_programs, device_entry, keyboard_layout, usb, DeviceEntry, Usb, DEVICES, INCOMPLETE,
+    KEYBOARD, NETWORK, STARTUP, USB,
+};
+
 const CAPACITY: usize = 4096;
-
-/// Returned instead of a line if a value is missing, or does not fit to another one.
-pub const INCOMPLETE: usize = 0;
 
 /// Reads a file while the system starts. Returns `None` if there is no such file, or
 /// if it has an error, which is written to `log`.
@@ -52,113 +47,6 @@ pub unsafe fn load<T: Target, R>(
             None
         }
     }
-}
-
-pub fn keyboard_layout(text: &str) -> Option<Layout> {
-    let mut layout = None;
-    yaml::read(text, &mut |path, value| {
-        layout = match (path, value) {
-            (["layout"], Value::Text("de")) => Some(Layout::German),
-            (["layout"], Value::Text("en")) => Some(Layout::English),
-            _ => return false,
-        };
-        true
-    })
-    .ok()?;
-    layout
-}
-
-/// What the PC does with USB.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Usb {
-    /// Whether it drives its USB 3 controller itself.
-    pub driver: bool,
-    /// Whether a USB stick may be written to.
-    pub write: bool,
-}
-
-impl Default for Usb {
-    fn default() -> Self {
-        Self { driver: true, write: false }
-    }
-}
-
-/// Reads the text of [`USB`]; a value that is not in it keeps its default.
-pub fn usb(text: &str) -> Option<Usb> {
-    let mut usb = Usb::default();
-    let mut found = false;
-    yaml::read(text, &mut |path, value| {
-        let on = match value {
-            Value::Text("on") => true,
-            Value::Text("off") => false,
-            _ => return false,
-        };
-        match path {
-            ["driver"] => usb.driver = on,
-            ["write"] => usb.write = on,
-            _ => return false,
-        }
-        found = true;
-        true
-    })
-    .ok()?;
-    found.then_some(usb)
-}
-
-/// The entry of [`DEVICES`]: a module and the USB device which belongs to it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct DeviceEntry<'a> {
-    pub module: &'a str,
-    pub vendor: u16,
-    pub product: u16,
-}
-
-/// Four hexadecimal digits.
-fn id(text: &str) -> Option<u16> {
-    let digits = text.len() == 4 && text.bytes().all(|byte| byte.is_ascii_hexdigit());
-    digits.then(|| u16::from_str_radix(text, 16).ok()).flatten()
-}
-
-/// One line like `wifi: usb 057c:8602`. An error is the number of the line, or
-/// [`INCOMPLETE`] if there is none.
-pub fn device_entry(text: &str) -> Result<DeviceEntry<'_>, usize> {
-    let mut entry = None;
-    yaml::read(text, &mut |path, value| {
-        let (&[module], Value::Text(value)) = (path, value) else {
-            return false;
-        };
-        let parsed = value
-            .strip_prefix("usb ")
-            .and_then(|ids| ids.split_once(':'))
-            .and_then(|(vendor, product)| Some((id(vendor)?, id(product)?)));
-        let Some((vendor, product)) = parsed else {
-            return false;
-        };
-        // One device for now.
-        if entry.is_some() || !crate::modules::is_name(module) {
-            return false;
-        }
-        entry = Some(DeviceEntry { module, vendor, product });
-        true
-    })?;
-    entry.ok_or(INCOMPLETE)
-}
-
-/// Reports each command below `programs`.
-fn each_program<'a>(text: &'a str, command: &mut dyn FnMut(&'a str)) -> Result<(), usize> {
-    yaml::read(text, &mut |path, value| match (path, value) {
-        (["programs"], Value::Item(text)) if text.bytes().any(|byte| byte != b' ') => {
-            command(text);
-            true
-        }
-        (["programs"], Value::Text("")) => true,
-        _ => false,
-    })
-}
-
-/// Checks the text of [`STARTUP`]. An error is the number of the line.
-pub fn check_programs(text: &str) -> Result<(), usize> {
-    each_program(text, &mut |_| {})
 }
 
 /// A command is a path and its arguments, separated by spaces.
@@ -197,7 +85,7 @@ pub unsafe fn start_programs<T: Target>(
     started: &mut dyn FnMut(&str, u32),
 ) {
     let text = read_programs::<T>(log);
-    let _ = each_program(text.unwrap_or(defaults), &mut |command| {
+    let _ = parse_programs(text.unwrap_or(defaults), |command| {
         match start_program::<T>(command) {
             Some(process) => started(command, process),
             None => {
@@ -212,6 +100,7 @@ mod tests {
     extern crate std;
 
     use super::*;
+    use mantos_abi::config::Layout;
     use std::vec::Vec;
 
     #[test]
@@ -244,12 +133,13 @@ mod tests {
     }
 
     #[test]
-    fn usb_is_driven_and_not_written_to_by_default() {
-        let usb_of = |driver, write| Some(Usb { driver, write });
-        assert_eq!(usb("driver: on\n"), usb_of(true, false));
-        assert_eq!(usb("# no\ndriver: off"), usb_of(false, false));
-        assert_eq!(usb("write: on"), usb_of(true, true));
-        assert_eq!(usb("driver: off\nwrite: on"), usb_of(false, true));
+    fn usb_driver_toggle_survives_ignored_old_settings() {
+        assert!(Usb::default().driver);
+        let usb_of = |driver| Some(Usb { driver });
+        assert_eq!(usb("driver: on\n"), usb_of(true));
+        assert_eq!(usb("# no\ndriver: off"), usb_of(false));
+        assert_eq!(usb("write: off"), usb_of(true));
+        assert_eq!(usb("driver: off\nwrite: on"), usb_of(false));
         for text in ["", "driver:", "driver: yes", "driver: on\nother: on"] {
             assert_eq!(usb(text), None, "{text}");
         }
@@ -259,7 +149,7 @@ mod tests {
     fn startup_list() {
         let read = |text| {
             let mut commands = Vec::new();
-            each_program(text, &mut |command| commands.push(command)).map(|()| commands)
+            parse_programs(text, |command| commands.push(command)).map(|()| commands)
         };
         assert_eq!(
             read("programs:\n  - /bin/webserver\n  - /bin/top 5\n"),

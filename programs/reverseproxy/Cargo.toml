@@ -1,0 +1,36 @@
+[package]
+name = "mantos-reverseproxy"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "reverseproxy"
+path = "src/main.rs"
+
+[dependencies]
+getrandom = { version = "=0.4.4", default-features = false }
+rustls = { version = "=0.23.49", default-features = false, features = ["std"] }
+rustls-pemfile = { version = "=2.2.0" }
+rustls-pure = "=0.15.6"
+
+[target.'cfg(target_os = "mantos")'.dependencies]
+mantos-sdk = { path = "../sdk" }
+
+[target.'cfg(not(target_os = "mantos"))'.dependencies]
+getrandom = { version = "=0.4.4", features = ["sys_rng"] }
+
+[dev-dependencies]
+rcgen = "0.13"
+tempfile = "3"
+
+[lints.rust]
+unexpected_cfgs = { level = "allow", check-cfg = ["cfg(target_os, values(\"mantos\"))"] }
+
+[profile.test]
+opt-level = 2
+
+[profile.release]
+panic = "unwind"
+opt-level = "z"
+codegen-units = 1
+strip = true

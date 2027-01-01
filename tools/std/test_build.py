@@ -1,14 +1,16 @@
+import importlib.util
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
-from std import upstream  # noqa: E402
+from std import apply_unwind, upstream  # noqa: E402
 
 
 class UpstreamTest(unittest.TestCase):
@@ -27,6 +29,54 @@ class UpstreamTest(unittest.TestCase):
             path.write_text("#[test]\n#[ignore]\nfn sleep_until() {\n}\n", encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "rust-src changed"):
                 upstream.source(Path(root), "tests/thread.rs")
+
+
+class ApplyUnwindTest(unittest.TestCase):
+    def test_x86_fp_control_save_and_restore_are_preserved(self):
+        instructions = (
+            "            stmxcsr [rsp + 0x88]\n",
+            "            fnstcw [rsp + 0x90]\n",
+            "            ldmxcsr [rdi + 0x88]\n",
+            "            fldcw [rdi + 0x90]\n",
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            library = Path(temporary)
+
+            def write(relative, text):
+                path = library / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+
+            write(
+                "std/src/sys/personality/mod.rs",
+                '        all(target_family = "unix", not(target_os = "espidf"), not(target_os = "nuttx")),\n',
+            )
+            write(
+                "unwind/src/lib.rs",
+                "        unix,\n        windows,\nextern crate libc as _;\n"
+                '#[cfg(target_abi = "pauthtest")]\n',
+            )
+            write(
+                "vendor/unwinding-0.2.10/src/arch.rs",
+                "        pub const UNWIND_PRIVATE_DATA_SIZE: usize = 6;\n",
+            )
+            x86 = "vendor/unwinding-0.2.10/src/unwinder/arch/x86_64.rs"
+            write(x86, "".join(instructions))
+            write("unwind/Cargo.toml", 'unwinding = { version = "0.2.7",\n')
+            write(
+                "panic_unwind/src/lib.rs",
+                '        all(target_family = "unix", not(any(target_os = "espidf", target_os = "nuttx"))),\n',
+            )
+            write("std/src/sys/pal/mantos/mod.rs", "")
+
+            with mock.patch.object(
+                apply_unwind.sys, "argv", ["apply_unwind.py", str(library)]
+            ):
+                apply_unwind.main()
+
+            text = (library / x86).read_text(encoding="utf-8")
+            for instruction in instructions:
+                self.assertEqual(text.count(instruction), 1)
 
 
 class BuildTest(unittest.TestCase):
@@ -145,6 +195,52 @@ esac
         )
         self.assertEqual(result.returncode, 2)
         self.assertIn("outside the repository", result.stderr)
+
+
+class FetchBuildTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location(
+            "arm_build_under_test", ROOT / "tools/build/arm_build.py"
+        )
+        cls.build = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.build)
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.directory = Path(self.temporary.name) / "out"
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def test_fetch_uses_std_target_and_legacy_output_path(self):
+        with mock.patch.object(self.build.subprocess, "run") as run:
+            output = self.build.build_fetch(self.directory)
+        command = run.call_args.args[0]
+        environment = run.call_args.kwargs["env"]
+        self.assertEqual(command, [
+            "bash", str(ROOT / "tools/std/https_build.sh"),
+            "armv6-unknown-mantos", "build",
+        ])
+        self.assertEqual(
+            output,
+            self.directory.resolve() / "program-build/armv6-none-eabi/release/fetch",
+        )
+        self.assertEqual(environment["MANTOS_HTTPS_OUTPUT"], str(output))
+        self.assertEqual(
+            environment["MANTOS_HTTPS_LINKER"],
+            str(ROOT / "programs/sdk/linker_arm_large.ld"),
+        )
+        self.assertNotIn("alloc", command)
+        self.assertEqual(environment["CARGO_PROFILE_RELEASE_OPT_LEVEL"], "z")
+        self.assertEqual(environment["CARGO_PROFILE_RELEASE_LTO"], "true")
+
+    def test_fetch_is_only_in_the_pi_http_trial(self):
+        with mock.patch.dict(os.environ, {"MANTOS_RTL8188CUS_HTTP_TRIAL": "1"}):
+            self.assertIn("fetch", self.build.program_names())
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertNotIn("fetch", self.build.program_names())
+            self.assertNotIn("fetch", self.build.program_names(tablet=True))
 
 
 if __name__ == "__main__":

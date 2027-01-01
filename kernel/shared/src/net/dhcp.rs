@@ -56,6 +56,7 @@ pub struct Outbound<'a> {
     pub payload: &'a [u8],
 }
 
+#[derive(Clone, Copy)]
 pub struct DhcpClient {
     mac: [u8; 6],
     unicast_reply: bool,

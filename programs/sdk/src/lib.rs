@@ -1,6 +1,6 @@
 #![no_std]
 
-#[cfg(test)]
+#[cfg(any(test, feature = "std-https"))]
 extern crate std;
 #[cfg(any(test, feature = "alloc"))]
 extern crate alloc;
@@ -10,24 +10,20 @@ pub mod thread;
 #[cfg(any(test, all(feature = "alloc", target_os = "none")))]
 mod heap;
 
-#[path = "../../../kernel/shared/src/yaml.rs"]
-pub mod yaml;
-#[path = "../../../kernel/shared/src/message_abi.rs"]
-pub mod message_abi;
-#[path = "../../../kernel/shared/src/audio_abi.rs"]
-pub mod audio_abi;
+pub use mantos_abi::yaml;
+pub use mantos_abi::message_abi;
+pub use mantos_abi::audio_abi;
+#[path = "../../../kernel/shared/src/sd_flash_abi.rs"]
+pub mod sd_flash_abi;
+pub use sd_flash_abi::*;
 pub mod audio;
-#[path = "../../../kernel/shared/src/usb_abi.rs"]
-pub mod usb_abi;
+pub use mantos_abi::usb_abi;
 pub mod usb;
-#[path = "../../../kernel/shared/src/net_adapter_abi.rs"]
-pub mod net_adapter_abi;
+pub use mantos_abi::net_adapter_abi;
 pub mod net_adapter;
-#[path = "../../../kernel/shared/src/wifi_driver_abi.rs"]
-pub mod wifi_driver_abi;
+pub use mantos_abi::wifi_driver_abi;
 pub mod wifi_driver;
-#[path = "../../../kernel/shared/src/time.rs"]
-pub mod time;
+pub use mantos_abi::time;
 
 pub mod password;
 
@@ -153,6 +149,11 @@ const SYS_USB: u64 = 138;
 const SYS_NET_ADAPTER: u64 = 139;
 const SYS_WIFI_DRIVER: u64 = 140;
 const SYS_SATA: u64 = 149;
+const SYS_EXECUTABLE_PATH: u64 = 150;
+const SYS_KERNEL_USB: u64 = 151;
+const SYS_SD_FLASH: u64 = 152;
+const SYS_NETWORK_APPLY: u64 = 153;
+const SYS_NETWORK_CONFIRM: u64 = 154;
 const SYS_RUN_CONTEXT: u64 = 101;
 const SYS_ENVIRONMENT_COUNT: u64 = 102;
 const SYS_ENVIRONMENT: u64 = 103;
@@ -268,6 +269,12 @@ mod abi;
 pub mod dns;
 #[cfg(any(test, feature = "alloc"))]
 pub mod http;
+#[cfg(feature = "std-https")]
+pub mod fetch;
+#[cfg(feature = "std-https")]
+pub mod https;
+#[cfg(feature = "std-https")]
+mod https_tls;
 pub mod service;
 pub mod module;
 pub mod tcp;
@@ -837,6 +844,20 @@ pub fn environment(index: usize, output: &mut [u8]) -> Option<usize> {
     (length < output.len()).then_some(length)
 }
 
+/// Copies the full path used to start this process and returns its length.
+pub fn executable_path(output: &mut [u8]) -> Option<usize> {
+    if output.len() > PATH_CAPACITY || output.is_empty() {
+        return None;
+    }
+    let result = syscall2(
+        SYS_EXECUTABLE_PATH,
+        mut_pointer(output.as_mut_ptr()),
+        from_usize(output.len()),
+    );
+    let length = length_result(result)?;
+    (length < output.len()).then_some(length)
+}
+
 /// Copies the working directory and returns its length. 512 bytes are always enough.
 pub fn current_dir(output: &mut [u8]) -> Option<usize> {
     if output.len() > PATH_CAPACITY || output.is_empty() {
@@ -917,6 +938,27 @@ pub fn argument(index: usize, output: &mut [u8]) -> Option<usize> {
         Some(length) if length < output.len() => Some(length),
         _ => None,
     }
+}
+
+/// Trials a complete network configuration for one minute.
+///
+/// **Warning: applying ends all existing TCP and UDP connections.** The previous
+/// complete configuration is restored unless `network_confirm` receives the
+/// returned token before the deadline. This does not write a settings file.
+pub fn network_apply(settings: &str) -> i64 {
+    if settings.is_empty() || settings.len() > WRITE_CAPACITY {
+        return -1;
+    }
+    signed_result(syscall2(
+        SYS_NETWORK_APPLY,
+        pointer(settings.as_ptr()),
+        from_usize(settings.len()),
+    ))
+}
+
+/// Confirms the exact pending apply token before its one-minute deadline.
+pub fn network_confirm(token: u32) -> i64 {
+    signed_result(syscall1(SYS_NETWORK_CONFIRM, from_u32(token)))
 }
 
 /// The address of this machine, whether it is connected, and its traffic.
@@ -1538,6 +1580,21 @@ pub fn kernel_install(path: &str) -> i64 {
     signed_result(syscall1(SYS_KERNEL_INSTALL, pointer(buffer.as_ptr())))
 }
 
+/// Stages a verified PC BIOS USB kernel when `source` is given, or publishes
+/// the staged set when it is absent. Only numbered physical mounts are accepted.
+pub fn kernel_usb(target: &str, source: Option<&str>, size: u32, sha256: &[u8; 32]) -> i64 {
+    let mut target_path = [0; PATH_CAPACITY];
+    let mut source_path = [0; PATH_CAPACITY];
+    if !path_buffer(target, &mut target_path) || source.is_some_and(|path| !path_buffer(path, &mut source_path)) {
+        return -1;
+    }
+    let mut expected = [0; 36];
+    expected[..4].copy_from_slice(&size.to_le_bytes());
+    expected[4..].copy_from_slice(sha256);
+    let source = source.map_or(ZERO, |_| pointer(source_path.as_ptr()));
+    signed_result(syscall3(SYS_KERNEL_USB, pointer(target_path.as_ptr()), source, pointer(expected.as_ptr())))
+}
+
 /// Starts the tablet kernel image at `path` without a reset, if it has the
 /// SHA-256 `digest`, when one is given. Returns only on an error: -1 if the file
 /// cannot be read or the system cannot do this, -2 for another digest, -3 if it
@@ -1549,6 +1606,22 @@ pub fn kernel_reload(path: &str, digest: Option<&[u8; 32]>) -> i64 {
     }
     let digest = digest.map_or(ZERO, |digest| pointer(digest.as_ptr()));
     signed_result(syscall2(SYS_KERNEL_RELOAD, pointer(buffer.as_ptr()), digest))
+}
+
+/// Flashes one raw image on the tablet after confirming its exact card.
+/// The report contains the image length, sector count and SHA-256.
+pub fn sd_flash(path: &str, serial: u32, sectors: u64, report: &mut SdFlashReport) -> i64 {
+    let mut buffer = [0u8; PATH_CAPACITY];
+    if !path_buffer(path, &mut buffer) {
+        return -1;
+    }
+    let confirmation = SdFlashConfirmation::new(serial, sectors);
+    signed_result(syscall3(
+        SYS_SD_FLASH,
+        pointer(buffer.as_ptr()),
+        pointer(core::ptr::addr_of!(confirmation)),
+        mut_pointer(report),
+    ))
 }
 
 pub fn write_file(path: &str, data: &[u8]) -> bool {

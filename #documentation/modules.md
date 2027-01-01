@@ -13,6 +13,8 @@ modules:
 
 Without this file there are no modules. A malformed file is logged and ignored. Programs are read from `/MantOS/kernel/current/NAME` and `/MantOS/kernel/fallback/NAME`. A fallback is copied into allocator-owned kernel pages at boot, once, so recovery does not need the disk. If only one version exists, that version is used.
 
+`mantos_sdk::module::reload()` reloads this file through syscall 82 operation 4. A null or empty path selects `/MantOS/conf/modules.yml`; the only accepted nonempty path is exactly `/MantOS/conf/modules.yml`. Every other path is rejected with `Error::InvalidArgument` before the file is read. The complete candidate must contain one `modules` list and pass the same name, duplicate and size checks as boot. A failed reload leaves the manager and processes unchanged. A valid reload starts added modules, stops removed modules, and keeps the process, state, deadlines and cached fallback of unchanged entries. It does not rewrite current or fallback files.
+
 ## Writing a module
 
 Use `mantos_sdk::service::Service::register_module("name")` instead of `Service::register`. The helper registers the service and reports ready. In the receive loop, use a finite timeout and call `service.alive()` after timeouts and requests. The test program in [`programs/testmodule`](programs/testmodule.md) answers `version` with `current` or `fallback`; its `crash`, `hang`, and `end` requests exercise recovery. The module name `never-ready` demonstrates a start that never becomes ready.
@@ -31,7 +33,7 @@ The module opens the device after it has reported ready. When its process ends, 
 
 **Any program may replace a module** with `module replace NAME PATH` and so take over its device, and what is given to the module afterwards, such as a password. The kernel has no permissions yet, and any program can already reload the kernel.
 
-The test module answers `usb-open`, `usb-control`, `usb-send`, `usb-listen`, `usb-receive`, `usb-reset` and `usb-close` when `devices.yml` gives a device to `test-module`; [the regression](../tools/qemu_regression.py) does that with QEMU's `usb-serial`.
+The test module answers `usb-open`, `usb-control`, `usb-send`, `usb-listen`, `usb-receive`, `usb-reset` and `usb-close` when `devices.yml` gives a device to `test-module`; [the regression](../tools/qemu/qemu_regression.py) does that with QEMU's `usb-serial`.
 
 ## Commands and recovery
 
@@ -42,19 +44,19 @@ The test module answers `usb-open`, `usb-control`, `usb-send`, `usb-listen`, `us
 
 A crash, fault, end, missing readiness, or missing heartbeat ends the process and starts its fallback. Three failures within 60 seconds leave the module off. The manager has no dedicated thread: the PC kernel shell and the ARM system loop poll deadlines and bound their own waits. Scheduler holds keep manager state consistent while allowing clock and driver interrupts; they never sleep or end the held thread. Disk reads and program loading use the same interrupt-on hold mechanism as `runtime::start`.
 
-A module cannot stop or replace itself through `module control`; those requests return `Busy`. Ordinary programs cannot register a name configured in `modules.yml`.
+A module cannot stop, replace or remove itself through `module control`; those requests return `Busy`. Ordinary programs cannot register a name configured in `modules.yml`.
 
 The PC and the emulated Pi test image include `test-module`. The normal Pi image does not include the test files.
 
 ## Host-side Pi kernel-set layout
 
-[tools/pi_kernel_layout.py](../tools/pi_kernel_layout.py) builds and verifies
+[tools/pi/pi_kernel_layout.py](../tools/pi/pi_kernel_layout.py) builds and verifies
 current and fallback sets entirely in memory. Each set contains `kernel.sys`,
 the PC-compatible four-field `set.yml`, a deterministic `modules.yml`, and the
 module files. The module manifest records the set version and every module's
 size and SHA-256; verification rejects missing, extra, resized or damaged
 files. `disk_files` maps the verified bytes to absolute `/MantOS/kernel/...`
-paths. `tools/pi_kernel_install.py` adapts those verified bytes to an injected
+paths. `tools/pi/pi_kernel_install.py` adapts those verified bytes to an injected
 byte-disk with `is_directory`, `mkdir`, `read`, `write`, `delete` and `rmdir`.
 Its planner can keep the supplied fallback or rotate a valid existing current
 into fallback; missing current uses the supplied fallback. Before writing, it
@@ -66,7 +68,7 @@ real disk. The installer deliberately does not implement boot.st8 slot transitio
 or mtools; a concrete disk adapter and its QEMU validation remain separate from
 the Pi RAM image integration.
 
-[tools/pi_kernel_slots.py](../tools/pi_kernel_slots.py) provides the host-side
+[tools/pi/pi_kernel_slots.py](../tools/pi/pi_kernel_slots.py) provides the host-side
 `boot.st8` planner using the existing `encode_state`/`decode_state` and
 `FOLDERS` numbering. It covers STABLE→STAGED→RUNNING, commit rotation, rollback,
 sequence wrapping, candidate allocation and invalid states. `SlotPlanner` only
@@ -75,7 +77,7 @@ check write/readback failures. It does not perform a real disk transaction or
 replace the target kernel's boot logic. A concrete disk adapter and QEMU
 validation remain required.
 
-[tools/pi_kernel_flow.py](../tools/pi_kernel_flow.py) connects the installer and
+[tools/pi/pi_kernel_flow.py](../tools/pi/pi_kernel_flow.py) connects the installer and
 slot planner through the same injected disk. `run` stages `next` and the
 candidate slot, enters RUNNING and commits only after file/state readbacks.
 Commit rotates the state's active/fallback slot numbers without moving the
@@ -87,8 +89,8 @@ write, including compensation writes, and is best-effort rather than atomic. A
 power loss can still leave a partial result. All integration tests use mocks,
 not a real disk, mtools, QEMU or a target build.
 
-[tools/pi_kernel_build.py](../tools/pi_kernel_build.py) plans the existing
-`kernel/arm/rust/build.py --system` invocation and its `--test-modules` option.
+[tools/pi/pi_kernel_build.py](../tools/pi/pi_kernel_build.py) plans the existing
+`tools/build/arm_build.py --system` invocation and its `--test-modules` option.
 `build_command` returns a command but does not execute it. Build products are
 supplied as `(version, kernel path, {module name: path})` tuples to
 `layout_from_artifacts`; `install_artifacts` reads and verifies those products
@@ -174,7 +176,7 @@ provides one, but target-specific validation and a detailed replacement for
 the `usb_files::Name` visibility stub remain. No productive ARM or PC boot path
 is connected by this slice, and the mocks do not claim target validation.
 
-[tools/pi_kernel_fixture.py](../tools/pi_kernel_fixture.py) deterministically
+[tools/pi/pi_kernel_fixture.py](../tools/pi/pi_kernel_fixture.py) deterministically
 generates complete current/fallback sets and a checksummed `boot.st8`, either as
 an in-memory file listing or as `kernel/arm/rust/src/kernel_fixture.rs`. That
 Rust module is registered only with `cfg(test)` and is never part of the normal
@@ -216,7 +218,7 @@ RAM/SD integration still requires a separate storage/boot adapter and validation
 The shared selection logic is deliberately not wired into the ARM `system.rs`
 boot path or the PC update path. The isolated fixture is the only QEMU-tested
 path in this slice. The productive target blocker remains:
-the Pi `mantos-system` image is RAM-only and `build.py` checks that it contains
+the Pi `mantos-system` image is RAM-only and `tools/build/arm_build.py` checks that it contains
 no SD card code. Its `system.rs` embeds only the test modules below
 `current/fallback` when `test-modules` is enabled; it does not consume the new
 `kernel.sys`, `set.yml` or `modules.yml` files. A real SD installation therefore

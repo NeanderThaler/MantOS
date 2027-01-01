@@ -54,7 +54,7 @@ def main():
         env = os.environ.copy()
         env["MANTOS_PASSWORD"] = args.password
         subprocess.run([
-            sys.executable, str(ROOT / "kernel/arm/rust/build.py"),
+            sys.executable, str(ROOT / "tools/build/arm_build.py"),
             "--system", "--serial-network", "--seconds", "0",
             "--dns", socket.inet_ntoa(check_system.NEIGHBOR),
         ], cwd=ROOT, env=env, check=True)

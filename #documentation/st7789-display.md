@@ -10,7 +10,7 @@ The test board has a 240×240 ST7789 display. The [system image](../kernel/arm/r
 | D/C | 25 | 22 |
 | RESET, active low | 27 | 13 |
 
-The drivers are [gpio.rs](../kernel/arm/rust/src/gpio.rs), [spi.rs](../kernel/arm/rust/src/spi.rs) and [st7789.rs](../kernel/arm/rust/src/st7789.rs). [screen.rs](../kernel/arm/rust/src/screen.rs) keeps the picture in memory and sends only changed pixels. `make arm-display-check` tests the drivers in an emulator. [pi_panel.py](../tools/pi_panel.py) reads the picture from Linux.
+The drivers are [gpio.rs](../kernel/arm/rust/src/gpio.rs), [spi.rs](../kernel/arm/rust/src/spi.rs) and [st7789.rs](../kernel/arm/rust/src/st7789.rs). [screen.rs](../kernel/arm/rust/src/screen.rs) keeps the picture in memory and sends only changed pixels. `make arm-display-check` tests the drivers in an emulator. [pi_panel.py](../tools/pi/pi_panel.py) reads the picture from Linux.
 
 ## Working settings
 

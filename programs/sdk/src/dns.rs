@@ -2,8 +2,7 @@ use crate::{dns_server, getpid, network_info, ticks, udp_bind, udp_close, udp_co
     udp_recv, udp_send, udp_socket, wait_event_kind,
     EVENT_NETWORK};
 
-#[path = "../../../kernel/shared/src/net/dns.rs"]
-mod codec;
+use mantos_abi::net::dns as codec;
 pub use codec::{build_query, parse_answer, parse_ipv4, valid_name, DnsError, MAX_ADDRESSES, PACKET_CAPACITY};
 use codec::PacketError;
 

@@ -12,9 +12,12 @@ pub mod battery;
 pub mod battery_guard;
 pub mod buttons;
 pub mod card_files;
+#[cfg(any(test, all(target_arch = "arm", feature = "tab")))]
+pub mod disk_programs;
 pub mod charger;
 pub mod cpu;
 pub mod display;
+pub mod emmc;
 pub mod g2d;
 #[cfg(all(target_arch = "arm", feature = "tab"))]
 pub mod g2d_test;

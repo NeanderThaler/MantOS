@@ -235,7 +235,7 @@ fn export_and_decode(
     fs::write(&path, bytes).unwrap();
 
     let output = Command::new("python3")
-        .arg("tools/mlgr_slot_decode.py")
+        .arg("tools/misc/mlgr_slot_decode.py")
         .arg(&path)
         .output()
         .expect("run the existing MLGR slot decoder with python3");

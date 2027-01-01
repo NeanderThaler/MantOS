@@ -140,7 +140,7 @@ The [process handlers](../kernel/shared/src/syscall.rs) copy paths and argument 
 | 80 | `SYS_INTERRUPTED` | — | Registers Ctrl+C handling on the first call. Returns `1` and clears the mark when Ctrl+C was pressed since the last call, otherwise `0`. The first unanswered Ctrl+C wakes the program; a second one ends it with status 130. |
 | 79 | `SYS_RESTART` | — | Ends MantOS and resets the machine; does not return. The PC flushes the disk and resets through the keyboard controller, with a triple fault as fallback. The Pi stops watchdog refreshes so its existing watchdog resets the board. |
 | 81 | `SYS_MODULE_STATUS` | `operation: word`, `name: in ptr` | `0=alive`, `1=ready`, `2=register`; called by the module process. Returns `0` or a negative service error. |
-| 82 | `SYS_MODULE_CONTROL` | `operation: word`, `name: in ptr`, `path: in ptr` | `1=start`, `2=stop`, `3=replace`; path is used only for replace. Returns `0` or a negative error. |
+| 82 | `SYS_MODULE_CONTROL` | `operation: word`, `name: in ptr`, `path: in ptr` | `1=start`, `2=stop`, `3=replace`, `4=reload`; replace uses `path` as the program path. Reload accepts null, empty, or exactly `/MantOS/conf/modules.yml` as its path and ignores `name`; every other path returns `Error::InvalidArgument` before reading a file. Returns `0` or a negative error. |
 | 83 | `SYS_MODULE_LIST` | `after: word`, `out: ptr`, `capacity: word` | Copies up to eight fixed-width `ModuleInfo` records after a configuration slot index; returns their count. |
 | 32 | `SYS_RUN_WITH_ARGS` | `path: ptr`, `argv: ptr`, `count: word` | Like call 14. `argv` contains up to 128 little-endian pointers, 64-bit on x86-64 and 32-bit on ARMv6; total text is at most 64 KiB. |
 | 33 | `SYS_ARGUMENT_COUNT` | — | Number of arguments supplied to this process. |
@@ -294,6 +294,9 @@ See the [webserver](programs/webserver.md), [fileserver](programs/fileserver.md)
 | 46 | `SYS_UDP_SEND` | `fd: word`, `in: ptr`, `length: word` | Sends one datagram to configured peer; returns payload bytes sent. Maximum payload 1,472 bytes (1,452 for IPv6). |
 | 148 | `SYS_UDP_RECV6` | `fd: word`, `out: ptr`, `capacity: word` | Copies 16 source address bytes, two big-endian port bytes and the payload; returns total bytes including the 18-byte prefix. |
 | 149 | `SYS_SATA` | `operation: word`, `port: word`, `slot: word` | PC only. Operation 0 mounts read-only, 1 mounts read-write, 2 detaches (port and slot must be zero). Port 0–31 selects the first AHCI controller's port; slot 0 selects the only FAT32 partition, slots 1–4 select an MBR slot. Returns 0 on success, 1 for invalid arguments, 2 for a busy mount point, 3 for an unavailable drive, 4 for an unsupported or unreadable volume, 5 if nothing was mounted, or 6 if detached but flushing failed. Other targets return all ones. |
+| 150 | `SYS_EXECUTABLE_PATH` | `out: ptr`, `capacity: word` | Copies this process's absolute, normalized launch path including NUL and returns its length excluding NUL. The path is retained when the process starts and does not change with later directory changes. Capacity must include the terminator and cannot exceed 512 bytes. Returns `-2` for an invalid buffer or capacity, or `-4` if no executable path is available. |
+| 151 | `SYS_KERNEL_USB` | `target: in path`, `source: in path or 0`, `integrity: in ptr` | PC BIOS USB only. The target names a numbered mount. Nonzero source stages a raw PC kernel from the RAM boot filesystem; zero publishes a verified staged set. Integrity is 36 bytes (`u32` little-endian length, then 32 raw SHA-256 bytes). Returns 0 on success, -1 for invalid arguments/unsupported boot, -2 for a target mismatch, -3 for an image mismatch, -4 for invalid recovery or manifest data, -5 for I/O failure, -6 for insufficient space within the BIOS RAM-copy prefix, -7 for uncertain publication, or -8 for an occupied candidate slot. |
+| 152 | `SYS_SD_FLASH` | `path: ptr`, `confirmation: in ptr` to `SdFlashConfirmation`, `report: out ptr` to `SdFlashReport` | Galaxy Tab S only. Streams a nonempty 512-byte-aligned raw image through a fixed buffer without using reload staging, rejects sources on the target card and images larger than the card, requires the exact card serial and capacity, computes and reports SHA-256 before writing, writes only the image sectors with interrupts enabled, flushes and reads them back. Returns `0` on success. Errors: `-1` invalid path/buffer/source, `-2` wrong confirmation, `-3` source read failure, `-4` empty or unaligned image, `-5` exceeds card capacity, `-6` source/target overlap or another unsafe same-card source, `-7` card unavailable or changed, `-8` busy, `-9` write failure, `-10` readback failure, `-11` flush failure, `-12` verification mismatch, `-13` source changed during writing, `-14` unauthorized write, `-15` unavailable on other targets. Does not restart or write BOOT, RECOVERY or eMMC. SDK `sd_flash` and `msh` `sd flash FILE SERIAL CAPACITY`. After a possible write, `/sd` is unmounted and the old FAT volume is discarded; pre-write rejections leave an existing mount intact. |
 | 47 | `SYS_UDP_RECV` | `fd: word`, `out: ptr`, `capacity: word` | Returns datagram bytes copied, without sender address or port. |
 | 48 | `SYS_UDP_CLOSE` | `fd: word` | Releases UDP descriptor; returns `0` on success. |
 
@@ -302,6 +305,8 @@ See the [webserver](programs/webserver.md), [fileserver](programs/fileserver.md)
 | No. | Name | Arguments | Result and notes |
 | ---: | --- | --- | --- |
 | 59 | `SYS_NET_INFO` | `out: ptr` | Copies a 32-byte `NetworkInfo` with the address of this machine, the state of the adapter and the frames since the start. Returns `0`, or `-4` for bad output. |
+| 153 | `SYS_NETWORK_APPLY` | `settings: ptr`, `length: word` | Parses a complete `network.yml` candidate (at most 4096 bytes) and applies it to the live shared network stack. Returns a positive confirmation token. **Warning: all existing TCP and UDP connections end immediately.** The previous complete configuration is restored after one minute unless call 154 confirms the exact token first. No settings file is written. Errors: `-1` invalid buffer, length, UTF-8 or candidate; `-2` another apply is pending (its token and deadline are unchanged); `-6` no live hardware address. |
+| 154 | `SYS_NETWORK_CONFIRM` | `token: u32` | Confirms the exact pending apply before its one-minute deadline and returns `0`. Errors: `-3` no pending apply (including a duplicate confirmation), `-4` stale or wrong token, `-5` the first confirmation at/after the deadline, including after normal polling has rolled back the candidate; the last case restores the previous configuration. Normal network polling also performs the timeout rollback. |
 
 Bind before connecting. Sending can return `-2` while the [network stack](../kernel/shared/src/net/stack.rs) resolves the next hop.
 
@@ -354,7 +359,7 @@ The SDK wrappers are `memory_map(length)`, `memory_unmap(address, length)`, and 
 | 139 | `SYS_NET_ADAPTER` | `request: in ptr` to `NetAdapterRequest` | Versioned copy-based access of one authorized module adapter. Returns `0` or a frame count, or a negative error. The Pi and the tablet answer `-9`. |
 | 140 | `SYS_WIFI_DRIVER` | `request: in ptr` to `WifiDriverRequest` | The [module of the Wi-Fi stick](qca9377-firmware.md#the-driver-as-a-module-pc) takes the commands of calls 84–87 and answers them. `0`, a command with its number, or a negative error: `-2` for every other program. The Pi and the tablet answer `-9`. |
 
-`UsbRequest` (40 bytes, alignment 8, in [usb_abi.rs](../kernel/shared/src/usb_abi.rs)) holds `version:u32` (1), `operation:u32`, `handle:u32`, `endpoint:u32`, `setup:[u8; 8]`, `buffer:u64` and `length:u64`. Only the process which the module manager runs for the module of [`devices.yml`](settings.md), or its replacement candidate, may call it; every operation is checked. The kernel owns all rings and DMA buffers and only copies between them and the caller's memory.
+`UsbRequest` (40 bytes, alignment 8, in [usb_abi.rs](../abi/src/usb_abi.rs)) holds `version:u32` (1), `operation:u32`, `handle:u32`, `endpoint:u32`, `setup:[u8; 8]`, `buffer:u64` and `length:u64`. Only the process which the module manager runs for the module of [`devices.yml`](settings.md), or its replacement candidate, may call it; every operation is checked. The kernel owns all rings and DMA buffers and only copies between them and the caller's memory.
 
 | Operation | Value | Does | Result |
 | --- | ---: | --- | --- |
@@ -374,7 +379,7 @@ Errors: `-1` invalid (also a refused request), `-2` not the module's process, `-
 
 Call 139, `SYS_NET_ADAPTER`, takes `request: in ptr` to `NetAdapterRequest` and returns `0` or a frame count, or a negative error. The Pi and the tablet answer `-9`.
 
-`NetAdapterRequest` is 40 bytes with alignment 8, in [net_adapter_abi.rs](../kernel/shared/src/net_adapter_abi.rs). It contains `version:u32` (1), `operation:u32`, `mac:[u8; 6]`, `reserved0:[u8; 2]`, `link:u32`, `reserved1:u32`, `buffer:u64` and `length:u64`. Reserved fields and fields not used by an operation must be zero. A MAC address must be nonzero, unicast and not all ones.
+`NetAdapterRequest` is 40 bytes with alignment 8, in [net_adapter_abi.rs](../abi/src/net_adapter_abi.rs). It contains `version:u32` (1), `operation:u32`, `mac:[u8; 6]`, `reserved0:[u8; 2]`, `link:u32`, `reserved1:u32`, `buffer:u64` and `length:u64`. Reserved fields and fields not used by an operation must be zero. A MAC address must be nonzero, unicast and not all ones.
 
 Only the current process of the module named by [`devices.yml`](settings.md), or its replacement candidate, may attach. One process owns the adapter at a time. `attach` (1) supplies `mac`; `link` (2) supplies `link` 0 for down or 1 for up; `detach` (5) releases it. Process exit detaches the adapter automatically. The module is used only while the wired adapter has no link, or when there is no wired adapter. Changing adapters starts DHCP and IPv6 configuration again and drops old connections.
 
@@ -384,7 +389,7 @@ Errors: `-1` invalid request, version, reserved field, MAC, batch or buffer; `-2
 
 ## Named services and shared memory
 
-Calls 70–77 and 135 use the fixed-width descriptors in [`message_abi.rs`](../kernel/shared/src/message_abi.rs), shared by the kernel and SDK. `Call`, `Receive`, and `Reply` contain a 32-byte name, pointers, lengths, timeout, and shared-handle fields. `MessageInfo` contains the request number, length, caller PID, shared handle, write flag, and shared byte length. `SharedInfo` contains handle, address, and requested length as three `u64` fields. `Share` contains one `u64` handle and is passed by pointer for map/unmap/discard, so ARMv6 does not truncate it. The request number in `MessageInfo` is authoritative on both targets. See [Named services and shared memory](messages.md).
+Calls 70–77 and 135 use the fixed-width descriptors in [`message_abi.rs`](../abi/src/message_abi.rs), shared by the kernel and SDK. `Call`, `Receive`, and `Reply` contain a 32-byte name, pointers, lengths, timeout, and shared-handle fields. `MessageInfo` contains the request number, length, caller PID, shared handle, write flag, and shared byte length. `SharedInfo` contains handle, address, and requested length as three `u64` fields. `Share` contains one `u64` handle and is passed by pointer for map/unmap/discard, so ARMv6 does not truncate it. The request number in `MessageInfo` is authoritative on both targets. See [Named services and shared memory](messages.md).
 
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |
@@ -402,7 +407,7 @@ Errors are `-1` `InvalidArgument`, `-2` `NoService`, `-3` `NameTaken`, `-4` `End
 
 ## Structures
 
-All structures use `repr(C)` in the [SDK ABI](../programs/sdk/src/abi.rs), except the audio records, which are defined in [`audio_abi.rs`](../kernel/shared/src/audio_abi.rs). Offsets and sizes below are bytes. Process snapshots contain only fixed-width `u64` fields, not pointers, and retain the same layout on x86-64 and ARMv6.
+All structures use `repr(C)` in the [SDK ABI](../programs/sdk/src/abi.rs), except the audio records, which are defined in [`audio_abi.rs`](../abi/src/audio_abi.rs). Offsets and sizes below are bytes. Process snapshots contain only fixed-width `u64` fields, not pointers, and retain the same layout on x86-64 and ARMv6.
 
 | Structure | Layout on both x86-64 and ARMv6 |
 | --- | --- |
@@ -415,6 +420,8 @@ All structures use `repr(C)` in the [SDK ABI](../programs/sdk/src/abi.rs), excep
 | `GraphicsInfo` | Nine `u32` fields at offsets 0, 4, …, 32 in declaration order (`width`, `height`, `pitch`, `red_mask`, `red_shift`, `green_mask`, `green_shift`, `blue_mask`, `blue_shift`); size/alignment 36/4. |
 | `DrawCommand` | `kind:u32@0`, `x:i32@4`, `y:i32@8`, `width:i32@12`, `height:i32@16`, `color:u32@20`; size/alignment 24/4. |
 | `Image` | `x:i32@0`, `y:i32@4`, `width:i32@8`, `height:i32@12`, `stride:u32@16`; size/alignment 20/4. |
+| `SdFlashConfirmation` | `serial:u32@0`, `reserved:u32@4` (zero), `sectors:u64@8`; size/alignment 16/8. The exact card serial and capacity confirmed by call 152. |
+| `SdFlashReport` | `length:u64@0`, `sectors:u64@8`, `digest:[u8;32]@16`; size/alignment 48/8. Filled with the streamed image identity and SHA-256. |
 | `FileRange` | `offset:u64@0`, `length:u64@8`; size/alignment 16/8. |
 | `MouseEvent` | `dx:i16@0`, `dy:i16@2`, `left:u8@4`, `right:u8@5`, `middle:u8@6`, `overflow:u8@7`, `wheel:i16@8`; size/alignment 10/2. `wheel` counts steps, positive away from the user; `dy` is positive upwards. |
 | `WifiNetwork` | `ssid[32]@0`, `bssid[6]@32`, `ssid_length:u8@38`, `channel:u8@39`, `rssi:i16@40`, two padding bytes, `security:u32@44`; size/alignment 48/4. |
@@ -442,6 +449,18 @@ A target can register one kernel playback backend with `register_backend`. Its `
 
 A stream handle belongs to the process that opened it. When that process exits, is killed, or faults, the core stops its streams, discards their queued frames, releases their bounded buffers, and invalidates their handles. The shared stream table and process cleanup are implemented, but no target playback driver consumes the queues yet. Capture, Bluetooth, HDMI audio, headset detection, DSP/ASRC/EQ, and runtime driver replacement are outside this contract.
 
+### User-space broker increment
+
+The unmerged `audio-service` increment uses the named-service transport with a versioned 96-byte request and 128-byte response. PCM writes are split into whole-frame chunks of at most 4,000 payload bytes. The kernel assigns handles and obtains the caller PID from message metadata; ordinary user calls and ordinary registration of the reserved name `audio-service` are rejected. The service uses `register_module` and the normal heartbeat protocol.
+
+The service has eight fixed stream slots with 256 frames each and supports the same PCM formats and lifecycle rules as the shared core. The PC disk manifest contains `/bin/audio-service` and current/fallback module files, but does not enable the module in `modules.yml` by default. Production targets do not yet provide a checked device-period consumption path for service-owned streams, so `service_audio_available()` is false and service audio returns `DeviceUnavailable` rather than leaving queues undrained. Kernel backend streams remain separate.
+
+Client process cleanup queues handle-specific closes without waiting for process exit; service retirement invalidates service-owned kernel streams. If cleanup cannot be queued, the kernel invalidates the service streams conservatively. No module pointer, DMA mapping, or ring-0 callback is exposed. ARM/tablet image integration, QEMU playback, physical hardware playback, and a production consumption backend remain unimplemented and untested.
+
+### Audio test tone
+
+The PC disk manifest also builds `/bin/audio-tone`. It generates three seconds of 440 Hz stereo signed 16-bit PCM at 48,000 Hz, with both the sample amplitude and SDK volume reduced to one quarter. It handles partial writes and reports device, format, buffer, and stream-state errors. Without a registered playback backend it reports `DeviceUnavailable`; no audible output is claimed. ARM/tablet build integration and physical playback validation remain separate work.
+
 ## Direct traps, entry stubs, and 64-bit assumptions
 
 This is an inventory of what programs depend on for each processor.
@@ -464,7 +483,7 @@ The SDK has wrappers for all 133 calls, also for those that the Pi does not answ
 Run the host contract check from the repository root:
 
 ```sh
-py tools/check_syscall_abi.py
+py tools/checks/pc/check_syscall_abi.py
 ```
 
 It compares the complete contiguous syscall-number range and symbolic names and numbers in the kernel, SDK, and contract table, rejects duplicate or out-of-range numbers, and requires an SDK wrapper for every call and no inline assembly in programs. It does not execute syscalls.

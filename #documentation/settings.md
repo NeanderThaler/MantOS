@@ -1,6 +1,6 @@
 # Settings
 
-The settings of MantOS are YAML files in `/MantOS/conf`. All of them are optional: without a file, or after an error in it, MantOS uses the defaults.
+The settings of MantOS are YAML files in `/MantOS/conf`. All of them are optional: without a file, or after an error in it, MantOS uses the defaults. The hardware-independent parsers and configuration records are shared by the kernel and user programs through `mantos-abi`; the settings program does not depend on kernel implementation files.
 
 | File | Used by | Read |
 | --- | --- | --- |
@@ -13,7 +13,7 @@ The settings of MantOS are YAML files in `/MantOS/conf`. All of them are optiona
 | `password.yml` | [Telnetd](programs/telnetd.md), [fileserver](programs/fileserver.md), [passwd](programs/passwd.md) | At startup and for each new login |
 | `tunnel.yml`, `tunnel.key` | [Tunnel](programs/tunnel.md) | When it starts |
 
-On the PC the files are on the disk. `make copystuff` copies the examples from [config](../config/) there, but never over existing files. On the Raspberry Pi they are part of the image and cannot be changed while it runs; `kernel/arm/rust/build.py` writes them.
+On the PC the files are on the disk. `make copystuff` copies the examples from [config](../config/) there, but never over existing files. On the Raspberry Pi they are part of the image and cannot be changed while it runs; `tools/build/arm_build.py` writes them.
 
 ## Change settings
 
@@ -78,12 +78,11 @@ The number after `/` is the length of the network part, from 1 to 30. The gatewa
 
 ```yaml
 driver: on
-write: off
 ```
 
 `on` is the default: the PC takes over its USB 3 controller at the start and drives keyboards, mice and a stick itself ([drivers](drivers.md#usb-on-the-pc-xhci)). `off` leaves it to the BIOS, for example for a keyboard behind a hub, which the driver does not reach. Then there is no `/usb`.
 
-`write: on` allows programs to change the files of a stick at `/usb`; the default is `off`. Writing is tried in QEMU only: a fault of the driver can damage the file system of the stick.
+Supported FAT32 USB volumes are writable without a setting. An old `write` key is ignored; `driver` still controls xHCI startup.
 
 ## Startup programs
 

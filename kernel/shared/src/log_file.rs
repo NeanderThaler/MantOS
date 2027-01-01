@@ -1,10 +1,10 @@
-//! The one thing MantOS may write on a card: the sectors of a log file which was
-//! made there beforehand.
+//! Raw-sector write protection for a log file which was made on a card
+//! beforehand.
 //!
-//! [`LogOnly`] wraps the card and refuses every write until a log file is found,
-//! and then lets through only writes to the sectors of that file. Nothing of the
-//! file system changes: not its FAT or bitmap, its directories or the size and
-//! date of the file.
+//! [`LogOnly`] wraps the card and refuses raw writes until a log file is found,
+//! and then lets through only writes to the sectors of that file. Normal
+//! filesystem updates use the separate filesystem write hook in [`BlockDevice::write_sector_for_filesystem`],
+//! so they can change the FAT and directories without opening raw sector access.
 //!
 //! The file holds one run: [`MAGIC`], then the text, then zeros. [`LogFile`]
 //! clears the text of the run before and accepts only a file which starts with
@@ -102,7 +102,7 @@ impl Runs {
     }
 }
 
-/// A card which can be written only inside the log file.
+/// Raw card access which is restricted to the log and other prepared files.
 pub struct LogOnly<B> {
     device: B,
     allowed: Runs,
@@ -132,6 +132,47 @@ impl<B: BlockDevice> LogOnly<B> {
     pub fn device(&self) -> &B {
         &self.device
     }
+
+    /// Clears the raw-write permissions before the mounted files are inspected
+    /// again after a filesystem update.
+    pub fn reset_writes(&mut self) {
+        self.allowed = Runs::EMPTY;
+        self.also = Runs::EMPTY;
+    }
+
+    /// Opens the one explicit raw-flash operation. The guard is borrowed for
+    /// that operation only; ordinary `LogOnly` writes remain restricted.
+    #[doc(hidden)]
+    pub fn flash_guard(&mut self) -> FlashGuard<'_, B> {
+        FlashGuard { device: self }
+    }
+}
+
+/// Raw writes for the single guarded flash engine, not for filesystem updates.
+pub struct FlashGuard<'a, B> {
+    device: &'a mut LogOnly<B>,
+}
+
+impl<B: BlockDevice> BlockDevice for FlashGuard<'_, B> {
+    fn sector_count(&self) -> u64 {
+        self.device.sector_count()
+    }
+
+    fn flush(&mut self) -> Result<(), BlockError> {
+        self.device.flush()
+    }
+
+    fn read_sector_data(&mut self, lba: u64, buffer: &mut Sector) -> Result<(), BlockError> {
+        self.device.read_sector(lba, buffer)
+    }
+
+    fn write_sector_data(&mut self, lba: u64, buffer: &Sector) -> Result<(), BlockError> {
+        self.device.device.write_sector(lba, buffer)
+    }
+
+    fn write_sector_for_filesystem(&mut self, _lba: u64, _buffer: &[u8]) -> Result<(), BlockError> {
+        Err(BlockError::WriteUnsupported)
+    }
 }
 
 impl<B: BlockDevice> BlockDevice for LogOnly<B> {
@@ -151,6 +192,10 @@ impl<B: BlockDevice> BlockDevice for LogOnly<B> {
         if !self.allowed.contains(lba) && !self.also.contains(lba) {
             return Err(BlockError::WriteUnsupported);
         }
+        self.device.write_sector(lba, buffer)
+    }
+
+    fn write_sector_for_filesystem(&mut self, lba: u64, buffer: &[u8]) -> Result<(), BlockError> {
         self.device.write_sector(lba, buffer)
     }
 }

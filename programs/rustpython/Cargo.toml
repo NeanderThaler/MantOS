@@ -1,0 +1,23 @@
+[package]
+name = "mantos-rustpython-probe"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+publish = false
+
+[[bin]]
+name = "rustpython-probe"
+path = "src/main.rs"
+
+[dependencies]
+rustpython-vm = { version = "=0.6.0", default-features = false, features = ["compiler"] }
+
+# Match the dependency version in RustPython 0.6.0's published lockfile.
+wide = "=1.5.0"
+
+[profile.release]
+panic = "unwind"
+opt-level = 2
+
+[patch.crates-io]
+gethostname = { path = "vendor/gethostname" }

@@ -158,15 +158,15 @@ For the whole system, see [Architecture](architecture.md).
 - On a supported chipset, a hang after the watchdog is armed resets the PC after about 40 seconds, and the installed one starts. Without one, a manual reset is needed. See below.
 - It is refused while an installed update waits for its trial.
 - The log of the new kernel says `(started by reload)`.
-- The opt-in `tools/qemu_regression.py --only timing` check compares host time from each telnet `msh` command until a fresh telnet shell answers `pwd`. The reload leg requires the serial `(started by reload)` marker; the restart leg requires `boot: memory checkpoint` and rejects the reload marker. It uses the regression fixture and is not part of the default QEMU test.
+- The opt-in `tools/qemu/qemu_regression.py --only timing` check compares host time from each telnet `msh` command until a fresh telnet shell answers `pwd`. The reload leg requires the serial `(started by reload)` marker; the restart leg requires `boot: memory checkpoint` and rejects the reload marker. It uses the regression fixture and is not part of the default QEMU test.
 - A RAM disk (BIOS start) keeps its files across a reload. `kernel install` is refused there, and no update state survives a reset: the next reset starts the BIOS-provided RAM-disk image again, not an installed fallback. This reset behavior follows from the source and is not covered by the reload QEMU test.
 
 ### Watchdog
 
 [tco.rs](../kernel/x64/src/drivers/tco.rs) drives the TCO watchdog of Intel's ICH9 (QEMU with `-machine q35 -global ICH9-LPC.noreboot=false`) and 8 series chipsets (the PC of #142). It is armed before `kernel reload` and in `watch()` during an installed trial, after memory and device initialization. It is stopped when the new kernel confirms itself, 5 seconds after its scheduler starts. Each timer interval is 20 seconds; the PC resets when it has run out twice, after about 40 seconds.
 
-- `tools/qemu_regression.py` tests two successful reloads and, on q35 with `ICH9-LPC.noreboot=false`, a reloaded image that halts with interrupts off. The watchdog resets it and the installed kernel starts. This is QEMU evidence, not evidence from a physical 8 series PC.
-- `tools/pc_boot_qemu_test.py` tests installed trials, including a candidate that hangs before `watch()` on the default PC machine. That case needs a manual reset; the test stops the hung VM and starts it again, and the next boot starts the previous active kernel. A supported watchdog cannot cover a hang before `watch()`.
+- `tools/qemu/qemu_regression.py` tests two successful reloads and, on q35 with `ICH9-LPC.noreboot=false`, a reloaded image that halts with interrupts off. The watchdog resets it and the installed kernel starts. This is QEMU evidence, not evidence from a physical 8 series PC.
+- `tools/qemu/pc_boot_qemu_test.py` tests installed trials, including a candidate that hangs before `watch()` on the default PC machine. That case needs a manual reset; the test stops the hung VM and starts it again, and the next boot starts the previous active kernel. A supported watchdog cannot cover a hang before `watch()`.
 - Without a supported chipset, or if the board forbids the reset, `arm()` returns false. The kernel says `boot: no watchdog`, and a hanging kernel needs the reset button. There is no software fallback.
 - The regular 100 Hz PIT timer interrupt does not cover a CPU hang with interrupts off. The independent TCO watchdog does; the q35 reload test uses exactly this case.
 - A hang after the confirmation is not noticed. By source inspection, a kernel without this driver, reloaded by one with it, is still reset after 40 seconds because the old watchdog remains armed; this case is not in the QEMU tests.

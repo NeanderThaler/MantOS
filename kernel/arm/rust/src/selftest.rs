@@ -13,8 +13,6 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 
 use mantos_core::files::{RamEntry, RamFileSystem};
 use mantos_core::runtime;
-#[cfg(feature = "tab")]
-use mantos_core::runtime::Target;
 
 use mantos_arm_smoke::{
     console, cpu,

@@ -43,7 +43,7 @@ From the repository root in WSL, set `AVM_ARCHIVE` to the local path of the AVM
 ZIP and run:
 
 ```sh
-python3 tools/qca9377_firmware.py --avm-archive "$AVM_ARCHIVE"
+python3 tools/build/qca9377_firmware.py --avm-archive "$AVM_ARCHIVE"
 export MANTOS_QCA_FIRMWARE="$PWD/target/qca9377-firmware"
 make clean
 make kernel64_image
@@ -69,7 +69,7 @@ Cargo's output directory only when `MANTOS_QCA_FIRMWARE` is set.
 To verify an existing local pair without downloading or converting:
 
 ```sh
-python3 tools/qca9377_firmware.py --offline
+python3 tools/build/qca9377_firmware.py --offline
 ```
 
 The output directory is ignored by Git. Do not add the AVM ZIP, extracted

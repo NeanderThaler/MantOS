@@ -93,7 +93,7 @@ const BUFFER_BYTES: usize = 4096 << BUFFER_ORDER;
 const RING_ENTRIES: usize = 256;
 /// Tries to read a device, each after a new reset of its port.
 const TRIES: u32 = 3;
-const MAX_SLOTS: u32 = 16;
+pub(super) const MAX_SLOTS: usize = 16;
 const MAX_INPUTS: usize = 8;
 const QCA9377_VENDOR: u16 = 0x057c;
 const QCA9377_PRODUCT: u16 = 0x8602;
@@ -203,7 +203,7 @@ fn send_mouse(event: MouseEvent) {
 
 /// The storage device: its rings, and the transfer that is under way.
 struct Disk {
-    slot: u32,
+    port: u32,
     interface: u8,
     /// Endpoint numbers for input and output.
     numbers: [u8; 2],
@@ -465,7 +465,7 @@ struct Controller {
     event_next: usize,
     event_cycle: u32,
     inputs: [Option<Input>; MAX_INPUTS],
-    disk: Option<Disk>,
+    disks: [Option<Disk>; MAX_SLOTS],
     /// The device whose driver is not here: the Wi-Fi stick of the kernel's
     /// driver, or the device of a module.
     device: Option<Device>,
@@ -760,7 +760,7 @@ impl Controller {
             let _ = writeln!(Console);
             Ok(Described::Unused)
         } else {
-            self.configure(slot, speed, ring, input, buffer);
+            self.configure(port, slot, speed, ring, input, buffer);
             let _ = writeln!(Console);
             Ok(Described::Kept)
         }
@@ -806,7 +806,7 @@ impl Controller {
     }
 
     /// Configures a device that is a storage device, a keyboard or a mouse.
-    fn configure(&mut self, slot: u32, speed: u32, mut ring: Ring, input: u64, buffer: u64) {
+    fn configure(&mut self, port: u32, slot: u32, speed: u32, mut ring: Ring, input: u64, buffer: u64) {
         let get = |length: u16| {
             let [low, high] = length.to_le_bytes();
             [0x80, 6, 0, 2, 0, 0, low, high]
@@ -820,14 +820,11 @@ impl Controller {
         }
         let descriptor =
             unsafe { core::slice::from_raw_parts(pointer::<u8>(buffer, 0), usize::from(total)) };
-        if self.disk.is_none() {
-            if let Ok(Some(found)) = find_storage(descriptor, |packet| valid_packet(packet, speed))
-            {
-                let done = self.set_up_disk(slot, speed, ring, input, found);
-                let text = if done { ", storage" } else { ", cannot configure" };
-                let _ = write!(Console, "{text}");
-                return;
-            }
+        if let Ok(Some(found)) = find_storage(descriptor, |packet| valid_packet(packet, speed)) {
+            let done = self.set_up_disk(port, slot, speed, ring, input, found);
+            let text = if done { ", storage" } else { ", cannot configure" };
+            let _ = write!(Console, "{text}");
+            return;
         }
         let Ok(found) = find_boot_hids(descriptor) else {
             return;
@@ -918,9 +915,9 @@ impl Controller {
         }
         let (slot, endpoint) = (event.control >> 24, event.control >> 16 & 0x1f);
         let (code, left) = (event.status >> 24, event.status & 0x00ff_ffff);
-        if let Some(disk) = self.disk.as_mut() {
+        if let Some(disk) = disk_index(slot).and_then(|index| self.disks[index].as_mut()) {
             if let Some((waiting, result)) = disk.waiting.as_mut() {
-                if disk.slot == slot && *waiting == endpoint {
+                if *waiting == endpoint {
                     *result = Some((code, left));
                     return false;
                 }
@@ -987,19 +984,21 @@ impl Controller {
     /// Configures the two bulk endpoints of a storage device.
     fn set_up_disk(
         &mut self,
+        port: u32,
         slot: u32,
         speed: u32,
         control: Ring,
         input: u64,
         found: Endpoints,
     ) -> bool {
+        let Some(disk_index) = disk_index(slot) else { return false };
         let buffer = physical::allocate_block(BUFFER_ORDER)
             .map(|pointer| pointer as u64 - physical::DIRECT_MAP);
         let (Some(into), Some(out), Some(buffer)) = (Ring::new(), Ring::new(), buffer) else {
             return false;
         };
         let disk = Disk {
-            slot,
+            port,
             interface: found.interface,
             numbers: [found.input, found.output],
             control,
@@ -1024,25 +1023,26 @@ impl Controller {
         }
         store(input, 4, add);
         store(input, self.context_size, speed << 20 | last << 27);
-        self.disk = Some(disk);
+        self.disks[disk_index] = Some(disk);
         let configured = self
             .command(input, TRB_CONFIGURE_ENDPOINT << 10 | slot << 24)
             .is_some();
         let setup = [0, 9, found.configuration, 0, 0, 0, 0, 0];
-        if configured && self.disk_control(setup) {
+        if configured && self.disk_control(slot, setup) {
             return true;
         }
-        self.disk = None;
+        self.disks[disk_index] = None;
         false
     }
 
     /// A control request without data to the storage device.
-    fn disk_control(&mut self, setup: [u8; 8]) -> bool {
-        let Some(mut disk) = self.disk.take() else {
+    fn disk_control(&mut self, slot: u32, setup: [u8; 8]) -> bool {
+        let Some(index) = disk_index(slot) else { return false };
+        let Some(mut disk) = self.disks[index].take() else {
             return false;
         };
-        let done = self.control(disk.slot, &mut disk.control, setup, 0);
-        self.disk = Some(disk);
+        let done = self.control(slot, &mut disk.control, setup, 0);
+        self.disks[index] = Some(disk);
         done
     }
 
@@ -1381,7 +1381,7 @@ fn open() -> Result<Controller, &'static str> {
         event_next: 0,
         event_cycle: CYCLE,
         inputs: [const { None }; MAX_INPUTS],
-        disk: None,
+        disks: [const { None }; MAX_SLOTS],
         device: None,
         avm: None,
         seen: 0,
@@ -1392,7 +1392,7 @@ fn open() -> Result<Controller, &'static str> {
     if !controller.start() {
         return Err("the controller does not reset");
     }
-    controller.set_operational(CONFIGURE, (structure & 0xff).min(MAX_SLOTS));
+    controller.set_operational(CONFIGURE, (structure & 0xff).min(MAX_SLOTS as u32));
     // Pages the controller keeps for itself.
     let scratch_pages = (scratch >> 21 & 0x1f) << 5 | scratch >> 27;
     if scratch_pages > 512 {
@@ -1481,25 +1481,30 @@ pub fn with_disk<R>(operation: impl FnOnce(&mut Host) -> R) -> Option<R> {
 
 pub struct Host<'a>(&'a mut Controller);
 
+fn disk_index(slot: u32) -> Option<usize> {
+    (1..=MAX_SLOTS as u32).contains(&slot).then(|| slot as usize - 1)
+}
+
 impl StorageHost<Pipe> for Host<'_> {
     fn bulk_step(
         &mut self,
-        _: &Pipe,
+        pipe: &Pipe,
         transfer: &mut Transfer,
         data: &mut [u8],
     ) -> Result<Option<usize>, Error> {
         if data.len() > BUFFER_BYTES {
             return Err(Error::Buffer);
         }
+        let index = disk_index(pipe.slot).ok_or(Error::Disconnected)?;
         let controller = &mut *self.0;
         if !transfer.queued {
-            let disk = controller.disk.as_mut().ok_or(Error::Disconnected)?;
+            let disk = controller.disks[index].as_mut().ok_or(Error::Disconnected)?;
             if !transfer.input {
                 for (index, byte) in data.iter().enumerate() {
                     store(disk.buffer, index, *byte);
                 }
             }
-            let (index, slot) = (disk.index(transfer.input), disk.slot);
+            let (index, slot) = (disk.index(transfer.input), pipe.slot);
             disk.waiting = Some((index, None));
             let ring = &mut disk.rings[usize::from(!transfer.input)];
             ring.push(
@@ -1513,7 +1518,7 @@ impl StorageHost<Pipe> for Host<'_> {
             return Ok(None);
         }
         controller.poll_inner();
-        let disk = controller.disk.as_mut().ok_or(Error::Disconnected)?;
+        let disk = controller.disks[index].as_mut().ok_or(Error::Disconnected)?;
         let Some((_, Some((code, left)))) = disk.waiting else {
             return Ok(None);
         };
@@ -1534,8 +1539,8 @@ impl StorageHost<Pipe> for Host<'_> {
         }
     }
 
-    fn request(&mut self, _: &Pipe, setup: Setup) -> Result<(), Error> {
-        if self.0.disk_control(setup.bytes(0)) {
+    fn request(&mut self, pipe: &Pipe, setup: Setup) -> Result<(), Error> {
+        if self.0.disk_control(pipe.slot, setup.bytes(0)) {
             Ok(())
         } else {
             Err(Error::Transfer)
@@ -1543,8 +1548,10 @@ impl StorageHost<Pipe> for Host<'_> {
     }
 
     fn clear_halt(&mut self, pipe: &Pipe, input: bool) -> Result<(), Error> {
-        let disk = self.0.disk.as_ref().ok_or(Error::Disconnected)?;
-        let (slot, index) = (disk.slot, disk.index(input));
+        let slot = pipe.slot;
+        let disk = disk_index(slot).and_then(|index| self.0.disks[index].as_ref())
+            .ok_or(Error::Disconnected)?;
+        let index = disk.index(input);
         let number = disk.numbers[usize::from(!input)];
         let ring = &disk.rings[usize::from(!input)];
         let next = ring.page + (ring.next * size_of::<Trb>()) as u64 | u64::from(ring.cycle);
@@ -1643,11 +1650,11 @@ pub fn start() {
     }
 }
 
-/// Sets up the controller and the devices at its ports; returns the interface
-/// of a storage device. Never inlined: listing the devices takes much stack,
+/// Sets up the controller and returns storage (root port, interface) by slot.
+/// Never inlined: listing the devices takes much stack,
 /// which has to be free again before the Wi-Fi stick is started.
 #[inline(never)]
-fn take_over() -> Result<Option<u8>, &'static str> {
+fn take_over() -> Result<[Option<(u32, u8)>; MAX_SLOTS], &'static str> {
     let opened = open()?;
     // SAFETY: Only `report` calls this, once, and nothing else reads the
     // controller before `READY` is set.
@@ -1656,9 +1663,11 @@ fn take_over() -> Result<Option<u8>, &'static str> {
     for index in 0..MAX_INPUTS {
         controller.arm(index);
     }
-    let interface = controller.disk.as_ref().map(|disk| disk.interface);
+    let disks = core::array::from_fn(|index| {
+        controller.disks[index].as_ref().map(|disk| (disk.port, disk.interface))
+    });
     READY.store(true, Ordering::Release);
-    Ok(interface)
+    Ok(disks)
 }
 
 /// Takes the controller over and prints the devices at its ports. Once only.
@@ -1671,9 +1680,9 @@ pub fn report() {
     let _ = writeln!(Console, "usb: taking over the controller");
     user::configure();
     match take_over() {
-        Ok(interface) => {
-            if let Some(interface) = interface {
-                usb_disk::mount(interface, configured().write);
+        Ok(disks) => {
+            if disks.iter().any(Option::is_some) {
+                usb_disk::mount(disks);
             }
             // SAFETY: As for `poll`; only the presence of the stick is read.
             if unsafe { (*core::ptr::addr_of!(CONTROLLER)).as_ref() }

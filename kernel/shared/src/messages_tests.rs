@@ -48,6 +48,16 @@ fn process() -> u32 {
     crate::runtime::start::<Machine>("/bin/good", &[]).unwrap()
 }
 
+fn register_module(id: u32, text: &str) {
+    let mut name = [0; 32];
+    name[..text.len()].copy_from_slice(text.as_bytes());
+    let bytes = memory(&name, &[]);
+    set_running(None, &bytes);
+    set_current_id(id);
+    assert_eq!(module_register_name::<Machine>(name, 0), 0);
+    assert_eq!(module_ready::<Machine>(name, id, 0), 0);
+}
+
 fn call(name: &str) -> Call {
     Call {
         name: {
@@ -78,11 +88,11 @@ fn enqueue(id: u32, service: &str, input: &[u8]) -> u64 {
     })
 }
 
-fn receive(id: u32) -> i64 {
+fn receive_named(id: u32, service: &str) -> i64 {
     let call = Receive {
         name: {
             let mut n = [0; 32];
-            n[..4].copy_from_slice(b"echo");
+            n[..service.len()].copy_from_slice(service.as_bytes());
             n
         },
         output: 2048,
@@ -94,11 +104,15 @@ fn receive(id: u32) -> i64 {
     invoke(id, |address| receive_service::<Machine>(address), 0, &bytes)
 }
 
-fn reply(id: u32, number: u64, answer: &[u8]) -> i64 {
+fn receive(id: u32) -> i64 {
+    receive_named(id, "echo")
+}
+
+fn reply_named(id: u32, service: &str, number: u64, answer: &[u8]) -> i64 {
     let call = Reply {
         name: {
             let mut n = [0; 32];
-            n[..4].copy_from_slice(b"echo");
+            n[..service.len()].copy_from_slice(service.as_bytes());
             n
         },
         request: number,
@@ -109,6 +123,10 @@ fn reply(id: u32, number: u64, answer: &[u8]) -> i64 {
     };
     let bytes = memory(&call, answer);
     invoke(id, |address| reply_service::<Machine>(address), 0, &bytes)
+}
+
+fn reply(id: u32, number: u64, answer: &[u8]) -> i64 {
+    reply_named(id, "echo", number, answer)
 }
 
 fn collect(id: u32, number: u64) -> i64 {
@@ -171,6 +189,80 @@ fn names_replies_and_memory_are_checked() {
     assert_eq!(collect(caller, number), 3);
     assert_eq!(&user_memory()[2048..2051], b"yes");
     release(server);
+    release(caller);
+    assert_eq!(message_blocks(), 1);
+}
+
+#[test]
+fn audio_service_cannot_be_registered_by_ordinary_program() {
+    reset_messages();
+    let pid = process();
+    let mut name = [0; 32];
+    name[..13].copy_from_slice(b"audio-service");
+    let bytes = memory(&name, &[]);
+    set_running(None, &bytes);
+    set_current_id(pid);
+    assert_eq!(
+        crate::messages::register::<Machine>(0),
+        Error::InvalidArgument as i64
+    );
+    release(pid);
+}
+
+#[test]
+fn audio_service_rejects_user_calls() {
+    reset_messages();
+    let caller = process();
+    let mut call = call("audio-service");
+    call.timeout = 0;
+    let bytes = memory(&call, &[]);
+    assert_eq!(
+        invoke(
+            caller,
+            |address| crate::messages::call_service::<Machine>(address),
+            0,
+            &bytes
+        ),
+        Error::InvalidArgument as i64
+    );
+    release(caller);
+}
+
+#[test]
+fn kernel_async_reply_frees_the_request() {
+    reset_messages();
+    let server = process();
+    let caller = process();
+    register_module(server, "audio-service");
+    let before = message_blocks();
+    assert_eq!(
+        enqueue_async::<Machine>("audio-service", caller, b"close"),
+        Ok(())
+    );
+    set_ticks(10_000);
+    let number = receive_named(server, "audio-service");
+    assert!(number > 0);
+    assert_eq!(&user_memory()[2048..2053], b"close");
+    assert_eq!(reply_named(server, "audio-service", number as u64, b"ok"), 0);
+    assert_eq!(message_blocks(), before);
+    release(server);
+    release(caller);
+    assert_eq!(message_blocks(), 1);
+}
+
+#[test]
+fn kernel_async_service_exit_frees_requests() {
+    reset_messages();
+    let server = process();
+    let caller = process();
+    register_module(server, "audio-service");
+    let before = message_blocks();
+    assert_eq!(
+        enqueue_async::<Machine>("audio-service", caller, b"close"),
+        Ok(())
+    );
+    release(server);
+    assert!(message_blocks() < before);
     release(caller);
     assert_eq!(message_blocks(), 1);
 }
