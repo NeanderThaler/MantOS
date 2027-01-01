@@ -152,6 +152,8 @@ const SYS_SATA: u64 = 149;
 const SYS_EXECUTABLE_PATH: u64 = 150;
 const SYS_KERNEL_USB: u64 = 151;
 const SYS_SD_FLASH: u64 = 152;
+const SYS_NETWORK_APPLY: u64 = 153;
+const SYS_NETWORK_CONFIRM: u64 = 154;
 const SYS_RUN_CONTEXT: u64 = 101;
 const SYS_ENVIRONMENT_COUNT: u64 = 102;
 const SYS_ENVIRONMENT: u64 = 103;
@@ -936,6 +938,27 @@ pub fn argument(index: usize, output: &mut [u8]) -> Option<usize> {
         Some(length) if length < output.len() => Some(length),
         _ => None,
     }
+}
+
+/// Trials a complete network configuration for one minute.
+///
+/// **Warning: applying ends all existing TCP and UDP connections.** The previous
+/// complete configuration is restored unless `network_confirm` receives the
+/// returned token before the deadline. This does not write a settings file.
+pub fn network_apply(settings: &str) -> i64 {
+    if settings.is_empty() || settings.len() > WRITE_CAPACITY {
+        return -1;
+    }
+    signed_result(syscall2(
+        SYS_NETWORK_APPLY,
+        pointer(settings.as_ptr()),
+        from_usize(settings.len()),
+    ))
+}
+
+/// Confirms the exact pending apply token before its one-minute deadline.
+pub fn network_confirm(token: u32) -> i64 {
+    signed_result(syscall1(SYS_NETWORK_CONFIRM, from_u32(token)))
 }
 
 /// The address of this machine, whether it is connected, and its traffic.
