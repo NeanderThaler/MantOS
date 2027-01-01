@@ -26,7 +26,15 @@ pub unsafe fn load<T: Target, R>(
     parse: impl FnOnce(&'static str) -> Result<R, usize>,
 ) -> Option<R> {
     static mut BYTES: [u8; CAPACITY] = [0; CAPACITY];
-    let bytes = &mut *addr_of_mut!(BYTES);
+    load_into::<T, R>(&mut *addr_of_mut!(BYTES), path, log, parse)
+}
+
+fn load_into<T: Target, R>(
+    bytes: &'static mut [u8; CAPACITY],
+    path: &str,
+    log: &mut dyn Write,
+    parse: impl FnOnce(&'static str) -> Result<R, usize>,
+) -> Option<R> {
     if !T::files(|files| files.is_file(path))? {
         return None;
     }
@@ -64,13 +72,17 @@ fn start_program<T: Target>(command: &'static str) -> Option<u32> {
 
 /// Reads and checks [`STARTUP`] without starting its programs.
 ///
-/// Returns `None` if the file is missing or invalid. The text is valid only until the
-/// next call to [`load`].
+/// Returns `None` if the file is missing or invalid. The text has its own buffer,
+/// because the process table keeps the commands of the started programs while other
+/// settings are read again. It is valid until the next call of this function.
 ///
 /// # Safety
-/// The same as for [`load`].
+/// Only one thread may use this.
 pub unsafe fn read_programs<T: Target>(log: &mut dyn Write) -> Option<&'static str> {
-    load::<T, _>(STARTUP, log, |text| check_programs(text).map(|()| text))
+    static mut BYTES: [u8; CAPACITY] = [0; CAPACITY];
+    load_into::<T, _>(&mut *addr_of_mut!(BYTES), STARTUP, log, |text| {
+        check_programs(text).map(|()| text)
+    })
 }
 
 /// Starts the programs of the startup list, or of `defaults`, which has the same

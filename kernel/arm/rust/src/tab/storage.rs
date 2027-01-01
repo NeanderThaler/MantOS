@@ -783,10 +783,11 @@ fn mount_read_only(files: &'static mut dyn FileSystem) {
 }
 
 /// Reads the card and mounts it at `/sd`. Says what it found.
+/// `use_prepared_files` also opens the card's log and kernel slot files.
 ///
 /// # Safety
 /// Call once, before the first thread runs, with memory protection on.
-pub unsafe fn start() {
+pub unsafe fn start(use_prepared_files: bool) {
     let began = micros();
     let Some(card) = identify() else {
         return;
@@ -820,10 +821,20 @@ pub unsafe fn start() {
     show_directory(&mut volume, "mantos");
     show_directory(&mut volume, "mantos/bin");
     #[cfg(not(mantos_tab_disk_programs))]
-    let log = open_log(&mut volume);
-    // SAFETY: The caller calls this function once, before the first thread.
+    let log = if use_prepared_files {
+        open_log(&mut volume)
+    } else {
+        None
+    };
     #[cfg(not(mantos_tab_disk_programs))]
-    let kernel = unsafe { open_kernel_files(&mut volume) };
+    let kernel = if use_prepared_files {
+        // SAFETY: The caller calls this function once, before the first thread.
+        unsafe { open_kernel_files(&mut volume) }
+    } else {
+        None
+    };
+    #[cfg(mantos_tab_disk_programs)]
+    let _ = use_prepared_files;
     #[cfg(mantos_tab_disk_programs)]
     let log = None;
     #[cfg(mantos_tab_disk_programs)]
