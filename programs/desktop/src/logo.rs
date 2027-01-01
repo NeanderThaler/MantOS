@@ -1,4 +1,4 @@
-//! The logo, stored as tables of rectangles by tools/make_desktop_assets.py.
+//! The logo, stored as tables of rectangles by tools/misc/make_desktop_assets.py.
 
 use crate::canvas::{Canvas, Color, Surface, INK, LIME, QUIET};
 use crate::geometry::Rect;

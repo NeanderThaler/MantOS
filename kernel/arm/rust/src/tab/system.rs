@@ -29,7 +29,7 @@ use mantos_arm_smoke::{
 };
 
 const SECOND: u64 = TICKS_PER_SECOND as u64;
-/// Set with `build.py --system --seconds`; 0 means no limit.
+/// Set with `tablet_build.py --system --seconds`; 0 means no limit.
 const RUN_TICKS: u64 = match option_env!("MANTOS_TAB_SECONDS") {
     None => 600 * SECOND,
     Some(text) => match u64::from_str_radix(text, 10) {
@@ -165,7 +165,7 @@ fn crash_if_asked() {
 }
 
 /// Wi-Fi with the chip's firmware, which is not part of the repository. The
-/// network's name and the key of its password are set with `build.py --env`;
+/// network's name and the key of its password are set with `tablet_build.py --env`;
 /// without them the chip only lists the networks around.
 #[cfg(wifi_firmware)]
 mod wireless {
@@ -458,7 +458,7 @@ fn run() -> Result<(), Stage> {
     }
     keep_previous_log();
     if mantos_arm_smoke::tab::reload::is_trial() {
-        // `push.py` looks for this line to tell this kernel from the installed one.
+        // `tools/trials/tablet/push.py` looks for this line to tell this kernel from the installed one.
         let _ = writeln!(Console, "Kernel: started by reload");
     }
     let status = runtime::start::<Pi>("/bin/status", &[]).map_err(|_| Stage::Status)?;

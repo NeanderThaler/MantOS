@@ -153,7 +153,7 @@ class FetchBuildTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         spec = importlib.util.spec_from_file_location(
-            "arm_build_under_test", ROOT / "kernel/arm/rust/build.py"
+            "arm_build_under_test", ROOT / "tools/build/arm_build.py"
         )
         cls.build = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.build)

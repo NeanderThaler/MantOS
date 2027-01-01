@@ -35,7 +35,7 @@ def load_prepare(repo: Path):
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(repo / "tools"))
     spec = importlib.util.spec_from_file_location(
-        "fetch_qemu_conformance", repo / "tools/conformance.py"
+        "fetch_qemu_conformance", repo / "tools/misc/conformance.py"
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

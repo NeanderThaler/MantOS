@@ -84,7 +84,7 @@ pub enum Menu {
     Sizes,
 }
 
-/// Common screen sizes. Each has a picture from tools/make_wallpapers.py.
+/// Common screen sizes. Each has a picture from tools/misc/make_wallpapers.py.
 pub const SIZES: [(i32, i32); 12] = [
     (1024, 768),
     (1280, 720),

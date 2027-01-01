@@ -9,26 +9,26 @@ From a Linux build copy with the normal PC prerequisites, run `make -j3 copystuf
 ```bash
 work=${MANTOS_STD_WORK:-/tmp/mantos-std-build}
 target=x86_64-unknown-mantos
-python3 tools/rustc_sysroot.py --deps "$work/target/$target/$target/release" --output target/sysroot
+python3 tools/rustc/rustc_sysroot.py --deps "$work/target/$target/$target/release" --output target/sysroot
 rustc +nightly-2026-12-01 -Zunstable-options --target "tools/std/$target.json" \
     --sysroot target/sysroot --edition 2021 -O -Clink-arg=-Tprograms/sdk/linker_large.ld \
     -Clink-arg=--eh-frame-hdr -Clink-arg=--no-pie -Clink-arg=-zmax-page-size=4096 \
-    tools/rustc_probe.rs -o target/probe
-python3 tools/rustc_disk.py --program target/probe --name probe --output target/probe.img
-flock /tmp/mantos-heavy.lock python3 tools/rustc_qemu.py --disk target/probe.img --name probe
+    tools/rustc/rustc_probe.rs -o target/probe
+python3 tools/rustc/rustc_disk.py --program target/probe --name probe --output target/probe.img
+flock /tmp/mantos-heavy.lock python3 tools/rustc/rustc_qemu.py --disk target/probe.img --name probe
 ```
 
-Use new output paths when repeating. The [probe](../tools/rustc_probe.rs) checks arguments, thread-local storage, thread completion, reading its own ELF header, `current_exe` and `canonicalize`. It requires the MantOS paths to succeed rather than accepting `unsupported`. `compiler startup probe ok` is **not** a compiler version.
+Use new output paths when repeating. The [probe](../tools/rustc/rustc_probe.rs) checks arguments, thread-local storage, thread completion, reading its own ELF header, `current_exe` and `canonicalize`. It requires the MantOS paths to succeed rather than accepting `unsupported`. `compiler startup probe ok` is **not** a compiler version.
 
 ### Native driver: `rustc --version`
 
-The [build script](../tools/check_native_rustc.sh) downloads the matching compiler source at `75a3786afbc93bbddf2c0259033b63957b45ace1` and uses the patched standard library in `MANTOS_STD_CACHE`. Without `build` it runs only `cargo check`. The driver build is independent of the standalone probe. Use a Linux checkout without spaces in its path.
+The [build script](../tools/rustc/check_native_rustc.sh) downloads the matching compiler source at `75a3786afbc93bbddf2c0259033b63957b45ace1` and uses the patched standard library in `MANTOS_STD_CACHE`. Without `build` it runs only `cargo check`. The driver build is independent of the standalone probe. Use a Linux checkout without spaces in its path.
 
 ```bash
-CARGO_BUILD_JOBS=3 bash tools/check_native_rustc.sh build
-python3 tools/rustc_disk.py --program target/rustc-check/x86_64-unknown-mantos/release/rustc-main \
+CARGO_BUILD_JOBS=3 bash tools/rustc/check_native_rustc.sh build
+python3 tools/rustc/rustc_disk.py --program target/rustc-check/x86_64-unknown-mantos/release/rustc-main \
     --name rustc --output target/rustc.img
-flock /tmp/mantos-heavy.lock python3 tools/rustc_qemu.py --name rustc --disk target/rustc.img
+flock /tmp/mantos-heavy.lock python3 tools/rustc/rustc_qemu.py --name rustc --disk target/rustc.img
 ```
 
 On 2026-12-29 the 90,118,536-byte static driver ran `/bin/rustc --version` inside MantOS PC QEMU, printed `rustc 1.102.0-nightly` and returned to `msh`. The checker runs on a snapshot with networking disabled. This is not evidence of compiling programs inside MantOS or of a hardware run.
@@ -39,7 +39,7 @@ The driver uses buffered files, scalar source scanning and hashing, and the x86 
 
 The static driver registers `x86_64-unknown-mantos` as its built-in host target. This lets Cargo's
 implicit host queries run without `-Zunstable-options`; explicit JSON target queries still use the
-existing unstable option. Build [the query probe](../tools/rustc_cargo_probe.rs) with the matching
+existing unstable option. Build [the query probe](../tools/rustc/rustc_cargo_probe.rs) with the matching
 pinned compiler and sysroot, then stage it on the disposable compiler image:
 
 ```bash
@@ -47,11 +47,11 @@ rustc +nightly-2026-12-01 -Zunstable-options --target tools/std/x86_64-unknown-m
     --sysroot target/sysroot --edition 2021 -O \
     -Clink-arg=-Tprograms/sdk/linker_large.ld -Clink-arg=--eh-frame-hdr \
     -Clink-arg=--no-pie -Clink-arg=-zmax-page-size=4096 \
-    tools/rustc_cargo_probe.rs -o target/cargo-probe
-python3 tools/rustc_disk.py --program target/rustc-check/x86_64-unknown-mantos/release/rustc-main \
+    tools/rustc/rustc_cargo_probe.rs -o target/cargo-probe
+python3 tools/rustc/rustc_disk.py --program target/rustc-check/x86_64-unknown-mantos/release/rustc-main \
     --name rustc --sysroot target/sysroot --linker target/ld \
     --cargo-probe target/cargo-probe --output target/core.img
-flock /tmp/mantos-heavy.lock python3 tools/rustc_qemu.py --disk target/core.img --name rustc \
+flock /tmp/mantos-heavy.lock python3 tools/rustc/rustc_qemu.py --disk target/core.img --name rustc \
     --cargo-queries
 ```
 
@@ -63,17 +63,17 @@ run Cargo, build a project, or establish general std/Cargo compatibility.
 Use a fresh sysroot staged as above, built with the current MantOS `std` patch. The compiler uses `env::split_paths`, a temporary directory and `fs::copy` when handling the final object. The adapter splits and joins byte paths with `:`, defaults to `/tmp` and copies file contents without POSIX permission handling.
 
 ```bash
-CARGO_BUILD_JOBS=3 bash tools/check_native_rustc.sh clif
+CARGO_BUILD_JOBS=3 bash tools/rustc/check_native_rustc.sh clif
 rustc +nightly-2026-12-01 -Zunstable-options --target tools/std/x86_64-unknown-mantos.json \
     --sysroot target/sysroot --edition 2021 -O -Clink-arg=-Tprograms/sdk/linker_large.ld \
     -Clink-arg=--eh-frame-hdr -Clink-arg=--no-pie -Clink-arg=-zmax-page-size=4096 \
-    tools/rustc_link.rs -o target/ld
-python3 tools/rustc_disk.py --program target/rustc-check/x86_64-unknown-mantos/release/rustc-main \
+    tools/rustc/rustc_link.rs -o target/ld
+python3 tools/rustc/rustc_disk.py --program target/rustc-check/x86_64-unknown-mantos/release/rustc-main \
     --name rustc --sysroot target/sysroot --linker target/ld --std --output target/core.img
-flock /tmp/mantos-heavy.lock python3 tools/rustc_qemu.py --disk target/core.img --name rustc --core --alloc --pair --std
+flock /tmp/mantos-heavy.lock python3 tools/rustc/rustc_qemu.py --disk target/core.img --name rustc --core --alloc --pair --std
 ```
 
-The [disk builder](../tools/rustc_disk.py) installs the [source](../tools/rustc_core.rs), [response file](../tools/rustc_core.args), target JSON, sysroot, native compiler and [linker](../tools/rustc_link.rs). The object and executable must be produced inside the guest. In `msh` the commands are:
+The [disk builder](../tools/rustc/rustc_disk.py) installs the [source](../tools/rustc/rustc_core.rs), [response file](../tools/rustc/rustc_core.args), target JSON, sysroot, native compiler and [linker](../tools/rustc/rustc_link.rs). The object and executable must be produced inside the guest. In `msh` the commands are:
 
 ```text
 /bin/rustc @/args
@@ -85,13 +85,13 @@ The expected result is `Program ended with status 42`. The linker accepts a sing
 
 ### Bounded allocation check
 
-`--alloc` runs `/bin/rustc @/vecargs`, `/bin/ld /vec.o /vector` and `/vector` on the same snapshot. The [example](../tools/rustc_alloc.rs) grows a `Vec<u64>` in a 4096-byte single-threaded arena, checks all 32 values and returns 73. The linker resolves the object's GOTPCREL references through a read-only table. This object needs no external symbols. This example does not require archive resolution.
+`--alloc` runs `/bin/rustc @/vecargs`, `/bin/ld /vec.o /vector` and `/vector` on the same snapshot. The [example](../tools/rustc/rustc_alloc.rs) grows a `Vec<u64>` in a 4096-byte single-threaded arena, checks all 32 values and returns 73. The linker resolves the object's GOTPCREL references through a read-only table. This object needs no external symbols. This example does not require archive resolution.
 
 The PC QEMU check returned 42 and 73 respectively. The allocation object had no XMM, YMM or ZMM operands in disassembly, but Cranelift still warned about SSE and soft-float. These checks do not establish general ABI compatibility, a reclaiming heap or the ability to link arbitrary `alloc` or `std` programs.
 
 ### Two crates in the guest
 
-Use `--pair` on a newly built compiler disk. The checker compiles the [library](../tools/rustc_pair_lib.rs) and [caller](../tools/rustc_pair_main.rs) separately, links the caller against the archive, then runs it:
+Use `--pair` on a newly built compiler disk. The checker compiles the [library](../tools/rustc/rustc_pair_lib.rs) and [caller](../tools/rustc/rustc_pair_main.rs) separately, links the caller against the archive, then runs it:
 
 ```text
 /bin/rustc @/libargs
@@ -100,11 +100,11 @@ Use `--pair` on a newly built compiler disk. The checker compiles the [library](
 /paired
 ```
 
-PC QEMU returned 87. The caller has an undefined `pair_add` reference and the library provides its definition. The [archive reader](../tools/rustc_archive.rs) and linker select members needed by global references, including transitive dependencies. This does not establish general `std` linking or Cargo support.
+PC QEMU returned 87. The caller has an undefined `pair_add` reference and the library provides its definition. The [archive reader](../tools/rustc/rustc_archive.rs) and linker select members needed by global references, including transitive dependencies. This does not establish general `std` linking or Cargo support.
 
 ### Bounded standard library check
 
-`--std` on the disk builder uses the matching pinned host compiler and an empty `main` to discover the unwind runtime dependencies and allocator shim. GNU `nm` checks the shim symbols. GNU `ar` packages the shim and selected target libraries into `/runtime.a`; the empty application and its objects are not installed. The [application](../tools/rustc_std.rs) is supplied as source only. Omit `--std` from both commands to skip this fixture.
+`--std` on the disk builder uses the matching pinned host compiler and an empty `main` to discover the unwind runtime dependencies and allocator shim. GNU `nm` checks the shim symbols. GNU `ar` packages the shim and selected target libraries into `/runtime.a`; the empty application and its objects are not installed. The [application](../tools/rustc/rustc_std.rs) is supplied as source only. Omit `--std` from both commands to skip this fixture.
 
 In PC QEMU `--std` runs:
 
@@ -119,22 +119,22 @@ The guest compiles with `-Cpanic=unwind`, links the runtime's `_start` directly 
 
 ### Bounded offline Cargo check
 
-Build the [offline Cargo implementation](../tools/rustc_offline_cargo.rs) with the same pinned target and static linker used above, then pass it to the disk builder. For example, using the existing `target/ld` and compiler paths:
+Build the [offline Cargo implementation](../tools/rustc/rustc_offline_cargo.rs) with the same pinned target and static linker used above, then pass it to the disk builder. For example, using the existing `target/ld` and compiler paths:
 
 ```bash
 rustc +nightly-2026-12-01 -Zunstable-options --target tools/std/x86_64-unknown-mantos.json \
     --sysroot target/sysroot --edition 2021 -O \
     -Clink-arg=-Tprograms/sdk/linker_large.ld -Clink-arg=--eh-frame-hdr \
     -Clink-arg=--no-pie -Clink-arg=-zmax-page-size=4096 \
-    tools/rustc_offline_cargo.rs -o target/cargo-offline
-python3 tools/rustc_disk.py --program target/rustc-check/x86_64-unknown-mantos/release/rustc-main \
+    tools/rustc/rustc_offline_cargo.rs -o target/cargo-offline
+python3 tools/rustc/rustc_disk.py --program target/rustc-check/x86_64-unknown-mantos/release/rustc-main \
     --name rustc --sysroot target/sysroot --linker target/ld --std \
     --offline-cargo target/cargo-offline --output target/offline-cargo.img
-flock /tmp/mantos-heavy.lock python3 tools/rustc_qemu.py \
+flock /tmp/mantos-heavy.lock python3 tools/rustc/rustc_qemu.py \
     --disk target/offline-cargo.img --name rustc --offline-cargo
 ```
 
-`--offline-cargo` installs the implementation as `/bin/cargo`, together with the three-crate [path-dependency fixture](../tools/rustc_offline_cargo_project/Cargo.toml). This implementation intentionally supports only local path dependencies and a binary target. It does not implement registry or Git resolution, workspaces, build scripts, procedural macros, or network access. Registry and Git dependencies are rejected rather than downloaded.
+`--offline-cargo` installs the implementation as `/bin/cargo`, together with the three-crate [path-dependency fixture](../tools/rustc/offline_cargo_project/Cargo.toml). This implementation intentionally supports only local path dependencies and a binary target. It does not implement registry or Git resolution, workspaces, build scripts, procedural macros, or network access. Registry and Git dependencies are rejected rather than downloaded.
 
 The QEMU check runs:
 
@@ -145,7 +145,7 @@ The QEMU check runs:
 
 The fixture has a root crate, `message`, and `greeting`; the expected output is `Hello, MantOS!`. This checks recursive local path dependency compilation and linking, not general Cargo compatibility. The guest still has the SSE/soft-float ABI warnings described above.
 
-`python3 tools/rustc_abi_check.py OBJECT_OR_EXECUTABLE` scans executable ranges using GNU objdump. A clean scan is not proof of ABI compatibility. Linear decoding can misinterpret embedded data: the allocation executable flagged a possible x87 instruction and undecodable bytes and needs further inspection.
+`python3 tools/rustc/rustc_abi_check.py OBJECT_OR_EXECUTABLE` scans executable ranges using GNU objdump. A clean scan is not proof of ABI compatibility. Linear decoding can misinterpret embedded data: the allocation executable flagged a possible x87 instruction and undecodable bytes and needs further inspection.
 
 ## Historical Linux study: scope and evidence
 
@@ -232,9 +232,9 @@ FreeBSD's [Linuxulator](https://wiki.freebsd.org/Linuxulator) and [gVisor](https
 
 ## How to repeat it
 
-- Commit `79424056b05eaa9563d16dfab9b9a0c8f033f220`; patch `tools/rustc-static.patch` is **595 lines in 12 files**.
+- Commit `79424056b05eaa9563d16dfab9b9a0c8f033f220`; patch `tools/rustc/rustc-static.patch` is **595 lines in 12 files**.
 - The patch links Cranelift statically, makes code generation synchronous, and uses `current_exe()` for sysroot lookup.
-- `tools/build_static_rustc.sh` fetches the source, sets the environment, builds musl `ET_EXEC`, strips it, and checks hello/alloc.
+- `tools/rustc/build_static_rustc.sh` fetches the source, sets the environment, builds musl `ET_EXEC`, strips it, and checks hello/alloc.
 - Verified from an empty directory in **12m25s**; output was 68,679,424 bytes with SHA-256 `131ba8bfd57483fed1b5fff2d017715914078a632810374267ed86071517a748` (the delivered binary).
 - The repeatable files are in `~/rustc-study/static`; its README has 10 lines. The measurement table above refers to the first static build; this run proves repeatability.
 
