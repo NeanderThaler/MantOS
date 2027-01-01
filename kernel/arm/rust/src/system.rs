@@ -1,5 +1,7 @@
-//! MantOS on the Raspberry Pi: the `status` program on the ST7789 display, a web
-//! server and a shell on the network, while other programs come and go. Uses no storage.
+//! MantOS on the Raspberry Pi. The default image runs `status` on the ST7789
+//! display, a web server and a shell on the network, while other programs come
+//! and go. The `hdmi-desktop` feature builds a separate image which starts the
+//! desktop on HDMI and keeps the ST7789 for other programs. Uses no storage.
 //!
 //! It runs for a limited time, because there is no keyboard to end it. Then the
 //! watchdog resets the board and Linux starts. The same happens within 12 seconds
@@ -23,8 +25,9 @@ use mantos_arm_smoke::{
     native_card::{self, native_log_feed_watchdog, native_log_reset_watchdog, Report},
     process::{self, Pi},
     random,
-    sched, screen, usb_thread,
+    sched, usb_thread,
 };
+use mantos_arm_smoke::screen;
 
 const RESULT_PASSED: u32 = 0x600d_0000;
 const SECOND: u64 = TICKS_PER_SECOND as u64;
@@ -38,12 +41,27 @@ const ANSWER_TICKS: u64 = 5 * SECOND;
 /// An ended program stays in the list for a moment.
 const ENDED_TICKS: u64 = 2 * SECOND;
 
+#[cfg(feature = "hdmi-desktop")]
+const WATCHED_PROGRAM: &str = "/bin/desktop";
+#[cfg(not(feature = "hdmi-desktop"))]
+const WATCHED_PROGRAM: &str = "/bin/status";
+
+#[cfg(feature = "hdmi-desktop")]
+fn picture_count() -> u32 {
+    hdmi::pictures()
+}
+
+#[cfg(not(feature = "hdmi-desktop"))]
+fn picture_count() -> u32 {
+    screen::pictures()
+}
+
 /// The step that failed, also the number of LED flashes that reports it.
 #[derive(Clone, Copy)]
 enum Stage {
     Board = 1,
     Screen = 2,
-    Status = 3,
+    Program = 3,
 }
 
 /// Zero while running, `RESULT_PASSED` when the time is over, or the failed
@@ -61,6 +79,21 @@ macro_rules! program {
     };
 }
 
+#[cfg(feature = "hdmi-desktop")]
+macro_rules! wallpaper {
+    ($size:literal) => {
+        RamEntry::file(
+            concat!($size, ".bmp"),
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../../programs/desktop/wallpapers/",
+                $size,
+                ".bmp"
+            )),
+        )
+    };
+}
+
 macro_rules! setting {
     ($name:literal) => {
         RamEntry::file(
@@ -70,6 +103,7 @@ macro_rules! setting {
     };
 }
 
+#[cfg(not(feature = "hdmi-desktop"))]
 static FILES: [RamEntry; 4] = [
     RamEntry::directory(
         "bin",
@@ -124,6 +158,49 @@ static FILES: [RamEntry; 4] = [
         ],
     ),
 ];
+
+#[cfg(feature = "hdmi-desktop")]
+static FILES: [RamEntry; 5] = [
+    RamEntry::directory(
+        "bin",
+        &[
+            program!("desktop"),
+            RamEntry::file(
+                "calc",
+                include_bytes!(concat!(env!("MANTOS_PROGRAMS"), "/calculator")),
+            ),
+            program!("explorer"),
+            program!("notepad"),
+            program!("taskmanager"),
+            program!("control-panel"),
+            program!("wifi"),
+            program!("msh"),
+            program!("hello"),
+            program!("load"),
+            program!("parent"),
+            program!("worker"),
+        ],
+    ),
+    RamEntry::directory(
+        "wallpapers",
+        &[
+            wallpaper!("1920x1080"),
+        ],
+    ),
+    RamEntry::directory(
+        "www",
+        &[RamEntry::file(
+            "index.html",
+            include_bytes!(concat!(env!("MANTOS_PROGRAMS"), "/index.html")),
+        )],
+    ),
+    RamEntry::file("hello.txt", b"Hello\n"),
+    RamEntry::directory(
+        "MantOS",
+        &[include!(concat!(env!("MANTOS_PROGRAMS"), "/settings.rs"))],
+    ),
+];
+
 const NETWORK: &str = include_str!(concat!(env!("MANTOS_PROGRAMS"), "/network.yml"));
 const STARTUP: &str = include_str!(concat!(env!("MANTOS_PROGRAMS"), "/startup.yml"));
 
@@ -194,19 +271,26 @@ fn ticks() -> u64 {
 }
 
 fn run() -> Result<(), Stage> {
+    #[cfg(not(feature = "hdmi-desktop"))]
     unsafe { screen::initialize() }.map_err(|_| Stage::Screen)?;
+    #[cfg(feature = "hdmi-desktop")]
+    let _ = unsafe { screen::initialize() };
+    #[cfg(feature = "hdmi-desktop")]
+    if !hdmi::graphics_ready() {
+        return Err(Stage::Screen);
+    }
     mantos_core::modules::initialize::<Pi>();
-    let mut status = None;
+    let mut watched = None;
     // SAFETY: Only this thread reads settings.
     unsafe {
         settings::start_programs::<Pi>(STARTUP, &mut console::Console, &mut |command, process| {
-            if command == "/bin/status" {
-                status = Some(process);
+            if command == WATCHED_PROGRAM {
+                watched = Some(process);
             }
         });
     }
     let mut visitors = Visitors::new();
-    let mut pictures = screen::pictures();
+    let mut pictures = picture_count();
     let mut answered = ticks();
     let mut renewed = 0;
     #[cfg(rtl8188cus_http)]
@@ -218,13 +302,13 @@ fn run() -> Result<(), Stage> {
             return Ok(());
         }
         let now = ticks();
-        if screen::pictures() != pictures {
-            pictures = screen::pictures();
+        if picture_count() != pictures {
+            pictures = picture_count();
             answered = now;
         }
-        if let Some(status) = status {
-            if !runtime::is_running::<Pi>(status) || now - answered > ANSWER_TICKS {
-                return Err(Stage::Status);
+        if let Some(watched) = watched {
+            if !runtime::is_running::<Pi>(watched) || now - answered > ANSWER_TICKS {
+                return Err(Stage::Program);
             }
         }
         if RUN_TICKS != 0 && now >= RUN_TICKS {
@@ -287,7 +371,7 @@ extern "C" fn first() {
     let result = run();
     usb_thread::report_round_times();
     match result {
-        // `status` goes on until the watchdog resets the board.
+        // The watched program goes on until the watchdog resets the board.
         Ok(()) => {
             set_result(RESULT_PASSED);
             if native_card::restart_requested() {

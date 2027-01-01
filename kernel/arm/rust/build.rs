@@ -3,6 +3,9 @@ use std::{env, path::PathBuf, process::Command};
 fn main() {
     println!("cargo:rerun-if-env-changed=MANTOS_RUN_SECONDS");
     println!("cargo:rerun-if-env-changed=MANTOS_PROGRAMS");
+    if env::var_os("CARGO_FEATURE_HDMI_DESKTOP").is_some() {
+        println!("cargo:rustc-env=MANTOS_HDMI_DESKTOP=1");
+    }
     if let Some(programs) = env::var_os("MANTOS_PROGRAMS") {
         for name in ["startup.yml", "network.yml"] {
             println!("cargo:rerun-if-changed={}", PathBuf::from(&programs).join(name).display());
