@@ -3,7 +3,8 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use mantos_core::settings;
 
-use crate::drivers::{keyboard, serial, vga};
+use crate::drivers::{keyboard, serial, vga, xhci};
+use crate::fault::Console;
 use crate::net::Serial;
 use crate::process::Pc;
 
@@ -105,7 +106,10 @@ pub fn run() -> ! {
     let mut length = 0usize;
     let mut shift = false;
 
-    crate::drivers::xhci::start();
+    xhci::start();
+    if !xhci::keyboard_configured() && !keyboard::detected() {
+        let _ = writeln!(Console, "WARNING: No keyboard detected. Check the PS/2 or USB port.");
+    }
     serial::write_str("K> ");
     vga::write_str("K> ");
 
