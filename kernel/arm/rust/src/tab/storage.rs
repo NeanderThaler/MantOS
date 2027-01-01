@@ -26,6 +26,7 @@ use super::disk_programs::{self, ProgramError};
 use super::i2c::{self, BitBang};
 use super::kernel_store;
 use super::sdmmc::{self, SdCard};
+use super::wifi_files;
 #[cfg(not(mantos_tab_disk_programs))]
 use super::sdmmc::WritableSdCard;
 use super::{mct, Mmio};
@@ -398,6 +399,15 @@ impl FileSystem for Files {
     fn is_directory_result(&mut self, path: &str) -> Result<bool, FileError> {
         with(|storage| storage.volume.is_directory_result(path)).unwrap_or(Err(FileError::Io))
     }
+}
+
+/// Reads the Wi-Fi chip's files from the card, see [`wifi_files`].
+pub fn load_wifi_firmware(firmware: &mut [u8], nvram: &mut [u8]) -> Option<(usize, usize)> {
+    if with(|_| ()).is_none() {
+        say!("Wi-Fi: no card to read the firmware from");
+        return None;
+    }
+    wifi_files::load(&mut Console, &mut Files, firmware, nvram, &mut feed_watchdog)
 }
 
 /// Switches the card's supply off and on again. Reports what the regulators were.
