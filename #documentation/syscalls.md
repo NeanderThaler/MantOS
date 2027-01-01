@@ -305,6 +305,8 @@ See the [webserver](programs/webserver.md), [fileserver](programs/fileserver.md)
 | No. | Name | Arguments | Result and notes |
 | ---: | --- | --- | --- |
 | 59 | `SYS_NET_INFO` | `out: ptr` | Copies a 32-byte `NetworkInfo` with the address of this machine, the state of the adapter and the frames since the start. Returns `0`, or `-4` for bad output. |
+| 153 | `SYS_NETWORK_APPLY` | `settings: ptr`, `length: word` | Parses a complete `network.yml` candidate (at most 4096 bytes) and applies it to the live shared network stack. Returns a positive confirmation token. **Warning: all existing TCP and UDP connections end immediately.** The previous complete configuration is restored after one minute unless call 154 confirms the exact token first. No settings file is written. Errors: `-1` invalid buffer, length, UTF-8 or candidate; `-2` another apply is pending (its token and deadline are unchanged); `-6` no live hardware address. |
+| 154 | `SYS_NETWORK_CONFIRM` | `token: u32` | Confirms the exact pending apply before its one-minute deadline and returns `0`. Errors: `-3` no pending apply (including a duplicate confirmation), `-4` stale or wrong token, `-5` the first confirmation at/after the deadline, including after normal polling has rolled back the candidate; the last case restores the previous configuration. Normal network polling also performs the timeout rollback. |
 
 Bind before connecting. Sending can return `-2` while the [network stack](../kernel/shared/src/net/stack.rs) resolves the next hop.
 
