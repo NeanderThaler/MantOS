@@ -5,7 +5,8 @@
 
 use crate::{console, file_calls, keyboard_layout, net, terminal_calls, text_log};
 use crate::process::{
-    ProcessTable, ARGUMENT_BYTES, EXIT_INTERRUPT, TERMINAL_CLOSED, WORKING_DIRECTORY_CAPACITY,
+    ProcessTable, ARGUMENT_BYTES, EXECUTABLE_PATH_CAPACITY, EXIT_INTERRUPT, TERMINAL_CLOSED,
+    WORKING_DIRECTORY_CAPACITY,
 };
 use crate::runtime::{self, locked, Target, ERROR_BUSY, ERROR_FULL, ERROR_NOT_FOUND};
 
@@ -102,6 +103,7 @@ pub const SYS_PING_SEND6: u64 = 146;
 pub const SYS_NET_PEER6: u64 = 147;
 pub const SYS_UDP_RECV6: u64 = 148;
 pub const SYS_SATA: u64 = 149;
+pub const SYS_EXECUTABLE_PATH: u64 = 150;
 pub const SATA_MOUNT_RO: u64 = 0;
 pub const SATA_MOUNT_RW: u64 = 1;
 pub const SATA_UNMOUNT: u64 = 2;
@@ -233,6 +235,7 @@ fn dispatch_inner<T: Target>(number: u64, first: u64, second: u64, third: u64) -
         SYS_ENVIRONMENT => environment::<T>(first, second, third),
         SYS_CURRENT_DIR => current_dir::<T>(first, second),
         SYS_SET_CURRENT_DIR => set_current_dir::<T>(first),
+        SYS_EXECUTABLE_PATH => executable_path::<T>(first, second),
         SYS_WAIT_EVENT_KIND => {
             let requested = u32::try_from(first).unwrap_or(u32::MAX);
             let mask = u32::try_from(second).unwrap_or(0);
@@ -756,6 +759,29 @@ fn current_dir<T: Target>(address: u64, capacity: u64) -> u64 {
 }
 
 #[inline(never)]
+fn executable_path<T: Target>(address: u64, capacity: u64) -> u64 {
+    if capacity > EXECUTABLE_PATH_CAPACITY as u64 {
+        return ERROR_INVALID_OUTPUT;
+    }
+    let mut bytes = [0; EXECUTABLE_PATH_CAPACITY];
+    let length = locked::<T, _>(|table| {
+        let process_index = T::current_process()?;
+        let process = table.get(process_index);
+        let arguments = *table.arguments(process_index)?;
+        let address = arguments.executable_address::<T>(process)?;
+        if !T::read_context(process, address, &mut bytes) {
+            return None;
+        }
+        Some(bytes.iter().position(|byte| *byte == 0)?)
+    });
+    let Some(length) = length else { return negative(ERROR_NOT_FOUND); };
+    if capacity <= length as u64 || !T::copy_to_user(address, &bytes[..=length]) {
+        return ERROR_INVALID_OUTPUT;
+    }
+    length as u64
+}
+
+#[inline(never)]
 fn set_current_dir<T: Target>(address: u64) -> u64 {
     let mut path = [0; WORKING_DIRECTORY_CAPACITY];
     let Some(path_text) = copy_path::<T>(address, &mut path) else { return ERROR_INVALID_PATH; };
@@ -1153,6 +1179,12 @@ mod tests {
         assert_eq!(call(SYS_ARGUMENT, 0, 5, 8), -2);
         assert_eq!(call(SYS_ARGUMENT, 1, 0, 8), -4);
         assert_eq!(call(SYS_WAIT, 1, 0, 0), -5, "a process cannot wait for itself");
+
+        set_running(Some(0), &std::vec![0xff; EXECUTABLE_PATH_CAPACITY]);
+        assert_eq!(call(SYS_EXECUTABLE_PATH, 0, EXECUTABLE_PATH_CAPACITY, 0), 9);
+        assert_eq!(&user_memory()[..10], b"/bin/good\0");
+        assert_eq!(call(SYS_EXECUTABLE_PATH, 0, 9, 0), -2);
+        assert_eq!(call(SYS_EXECUTABLE_PATH, 0, EXECUTABLE_PATH_CAPACITY + 1, 0), -2);
     }
 
     #[test]

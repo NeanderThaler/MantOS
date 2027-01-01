@@ -65,8 +65,12 @@ const CHILD_TEST_PATH: &str = "/std-child.txt";
 const CHILD_TEST_PATH: &str = "/tmp/std-child.txt";
 #[cfg(target_arch = "x86_64")]
 const SELF_PATH: &str = "/bin/stdtest";
+#[cfg(target_arch = "x86_64")]
+const RELATIVE_SELF_PATH: &str = "../bin/stdtest";
 #[cfg(target_arch = "arm")]
 const SELF_PATH: &str = "/tmp/stdtest";
+#[cfg(target_arch = "arm")]
+const RELATIVE_SELF_PATH: &str = "../../tmp/stdtest";
 #[cfg(target_arch = "x86_64")]
 const FOLDER_TEST_DIR: &str = "/std-folder-test";
 #[cfg(target_arch = "arm")]
@@ -87,6 +91,7 @@ const PATH_TEST_ROOT: &str = "/usb/std-path-test";
 
 fn relative_path_test() -> std::io::Result<()> {
     let before = std::env::current_dir()?;
+    assert_eq!(std::env::current_exe()?, std::path::Path::new(SELF_PATH));
     let _ = std::fs::remove_dir_all(PATH_TEST_ROOT);
     std::fs::create_dir_all(PATH_TEST_ROOT)?;
     std::env::set_current_dir(PATH_TEST_ROOT)?;
@@ -96,9 +101,16 @@ fn relative_path_test() -> std::io::Result<()> {
     std::env::set_current_dir("sub")?;
     let sub = format!("{PATH_TEST_ROOT}/sub");
     assert_eq!(std::env::current_dir()?, std::path::Path::new(&sub));
+    assert_eq!(std::env::current_exe()?, std::path::Path::new(SELF_PATH));
     std::fs::write("a.txt", b"sub")?;
     assert_eq!(std::fs::read("./a.txt")?, b"sub");
     assert_eq!(std::fs::read("../dir/a.txt")?, b"dir");
+    let canonical = format!("{PATH_TEST_ROOT}/dir/a.txt");
+    assert_eq!(
+        std::fs::canonicalize("../sub/../dir/a.txt")?,
+        std::path::Path::new(&canonical)
+    );
+    assert_eq!(std::fs::canonicalize("missing").unwrap_err().kind(), std::io::ErrorKind::NotFound);
 
     std::env::set_current_dir(PATH_TEST_ROOT)?;
     let output = Command::new(SELF_PATH)
@@ -107,6 +119,18 @@ fn relative_path_test() -> std::io::Result<()> {
         .output()?;
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(String::from_utf8(output.stdout).unwrap(), format!("cwd={sub}\n"));
+    let output = Command::new(SELF_PATH)
+        .arg("show-exe")
+        .current_dir("sub")
+        .output()?;
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), format!("exe={SELF_PATH}\n"));
+    let output = Command::new(RELATIVE_SELF_PATH)
+        .arg("show-exe")
+        .current_dir("sub")
+        .output()?;
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), format!("exe={SELF_PATH}\n"));
 
     std::fs::rename("sub/a.txt", "dir/b.txt")?;
     assert_eq!(std::fs::read("dir/b.txt")?, b"sub");
@@ -858,6 +882,10 @@ fn main() {
     }
     if std::env::args().nth(1).as_deref() == Some("show-cwd") {
         println!("cwd={}", std::env::current_dir().unwrap().display());
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("show-exe") {
+        println!("exe={}", std::env::current_exe().unwrap().display());
         return;
     }
     if std::env::args().nth(1).as_deref() == Some("child-test") {

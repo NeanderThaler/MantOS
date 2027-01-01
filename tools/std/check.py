@@ -264,6 +264,11 @@ def main():
             print(output.decode("utf-8", "replace"))
             if b"relative paths ok" not in output:
                 raise RuntimeError(f"relative path test failed: {output!r}")
+            client.sendall(b"stdtest show-exe\r\n")
+            output = _read_until(client, b"msh> ")
+            print(output.decode("utf-8", "replace"))
+            if b"exe=/bin/stdtest" not in output:
+                raise RuntimeError(f"PATH current_exe test failed: {output!r}")
             crate_commands = {
                 "lexopt_memchr": "/bin/lexopt_memchr l hello",
                 "serde_json_example": "/bin/serde_json_example /crate-input.json",
