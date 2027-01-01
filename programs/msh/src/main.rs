@@ -961,11 +961,74 @@ fn kernel_status() {
     sys_write_str(text);
 }
 
+fn sd_command(argument: &[u8], cwd: &[u8]) {
+    const USAGE: &str = "Usage: sd flash FILE SERIAL CAPACITY\n";
+    let mut words = argument
+        .split(|byte| *byte == b' ')
+        .filter(|word| !word.is_empty());
+    if words.next() != Some(b"flash".as_slice()) {
+        sys_write_error_str(USAGE);
+        return;
+    }
+    let (Some(file), Some(serial), Some(sectors), None) =
+        (words.next(), words.next(), words.next(), words.next())
+    else {
+        sys_write_error_str(USAGE);
+        return;
+    };
+    let Some(serial) = parse_number(serial).and_then(|value| u32::try_from(value).ok()) else {
+        sys_write_error_str(USAGE);
+        return;
+    };
+    let Some(sectors) = parse_number(sectors) else {
+        sys_write_error_str(USAGE);
+        return;
+    };
+    let mut resolved = [0u8; path::PATH_CAPACITY];
+    let Some(path) =
+        path::resolve(cwd, file, &mut resolved).and_then(|length| path_text(&resolved[..length]))
+    else {
+        sys_write_error_str("sd: invalid path\n");
+        return;
+    };
+    let mut report = sdk::SdFlashReport::empty();
+    let result = sdk::sd_flash(path, serial, sectors, &mut report);
+    if result != 0 {
+        unsafe { LAST_STATUS = 1 };
+        sys_write_error_str(match result {
+            -2 => "sd: card serial or capacity confirmation does not match\n",
+            -3 => "sd: source image could not be read\n",
+            -4 => "sd: image is empty or not sector-aligned\n",
+            -5 => "sd: image is larger than the card\n",
+            -6 => "sd: source is on the target card or overlaps it\n",
+            -7 => "sd: card unavailable or changed\n",
+            -8 => "sd: card is busy\n",
+            -9 => "sd: card write failed\n",
+            -10 => "sd: card readback failed\n",
+            -11 => "sd: card flush failed\n",
+            -12 => "sd: verification mismatch\n",
+            -13 => "sd: source changed while being written\n",
+            _ => "sd: flashing failed; inspect the kernel log\n",
+        });
+        return;
+    }
+    sys_write_str("SD flash written and verified\n");
+    let mut line = Line::default();
+    let _ = core::fmt::Write::write_str(&mut line, "SHA-256 ");
+    for byte in report.digest {
+        let _ = core::fmt::Write::write_fmt(&mut line, format_args!("{byte:02x}"));
+    }
+    let _ = core::fmt::Write::write_char(&mut line, '\n');
+    sys_write_bytes(&line.text[..line.length]);
+}
+
 fn kernel_command(argument: &[u8], cwd: &[u8]) {
     let mut words = argument.split(|byte| *byte == b' ').filter(|word| !word.is_empty());
     match words.next() {
         None => kernel_status(),
         Some(b"status") if words.next().is_none() => kernel_status(),
+        Some(b"usb-stage") => kernel_usb_command(words, cwd, true),
+        Some(b"usb-publish") => kernel_usb_command(words, cwd, false),
         Some(b"install") => {
             let Some(file) = words.next() else {
                 sys_write_error_str("Usage: kernel install FILE\n");
@@ -1025,8 +1088,69 @@ fn kernel_command(argument: &[u8], cwd: &[u8]) {
                 _ => "kernel: the file cannot be started\n",
             });
         }
-        _ => sys_write_error_str("Usage: kernel [status|install FILE|reload FILE]\n"),
+        _ => sys_write_error_str("Usage: kernel [status|install FILE|reload FILE|usb-stage|usb-publish]\n"),
     }
+}
+
+fn kernel_usb_command<'a>(mut words: impl Iterator<Item = &'a [u8]>, cwd: &[u8], stage: bool) {
+    let parsed = (|| {
+        let mount = core::str::from_utf8(words.next()?).ok()?;
+        let source = if stage { Some(words.next()?) } else { None };
+        let size = core::str::from_utf8(words.next()?).ok()?.parse::<u32>().ok()?;
+        let digest = parse_digest(words.next()?)?;
+        words.next().is_none().then_some((mount, source, size, digest))
+    })();
+    let Some((mount, source, size, digest)) = parsed else {
+        sys_write_error_str(if stage {
+            "Usage: kernel usb-stage TARGET FILE BYTES SHA256\n"
+        } else {
+            "Usage: kernel usb-publish TARGET BYTES SHA256\n"
+        });
+        return;
+    };
+    let mut path = [0; path::PATH_CAPACITY];
+    let source = if let Some(file) = source {
+        let Some(path) = path::resolve(cwd, file, &mut path).and_then(|n| path_text(&path[..n])) else {
+            sys_write_error_str("kernel: invalid source path\n");
+            return;
+        };
+        Some(path)
+    } else { None };
+    match sdk::kernel_usb(mount, source, size, &digest) {
+        0 => sys_write_str(if stage {
+            "USB kernel staged; boot selector unchanged. Save boot.prev offline before publishing.\n"
+        } else {
+            "USB kernel published for next cold boot; offline rollback uses boot.prev.\n"
+        }),
+        error => sys_write_error_str(match error {
+            -1 => "kernel: not a supported BIOS USB boot or boot selector is invalid\n",
+            -2 => "kernel: target does not uniquely match the writable BIOS boot volume and selector\n",
+            -3 => "kernel: image header, length or SHA-256 mismatch\n",
+            -4 => "kernel: staged manifest, previous set or recovery selector is missing or invalid\n",
+            -6 => "kernel: not enough FAT32 space inside the BIOS RAM copy limit\n",
+            -7 => "kernel: publication uncertain; verify or restore boot.prev offline before restart\n",
+            -8 => "kernel: candidate slot is occupied; see offline recovery instructions\n",
+            _ => "kernel: USB or source I/O failed before publication\n",
+        }),
+    }
+}
+
+/// Parses decimal or `0x` hexadecimal without overflowing.
+fn parse_number(text: &[u8]) -> Option<u64> {
+    let (digits, radix) = if text.starts_with(b"0x") || text.starts_with(b"0X") {
+        (&text[2..], 16)
+    } else {
+        (text, 10)
+    };
+    if digits.is_empty() {
+        return None;
+    }
+    let mut value = 0u64;
+    for &byte in digits {
+        let digit = char::from(byte).to_digit(radix)?;
+        value = value.checked_mul(radix as u64)?.checked_add(digit as u64)?;
+    }
+    Some(value)
 }
 
 /// Reads 64 hexadecimal digits.
@@ -1383,6 +1507,11 @@ fn handle_simple_command(
     if command_equals(command, b"help") {
         sys_write_str("Commands: help, exit, date, battery, ip, ls [path], cat <path>, rm ENTRY..., mkdir DIRECTORY, mv FROM TO, cp FROM TO, edit [file], nano [file], cd [path], pwd, path [dirs], layout, log [-f], restart, [executable], spawn <executable>, wait <pid>, ps, kill <pid>, module [start NAME|stop NAME|replace NAME PATH], kernel [status|install FILE|reload FILE], settings [list [START]|info NAME|get NAME|set NAME VALUE...|reset NAME...]\n");
         sys_write_str("PC storage: sata mount PORT [PARTITION] [--rw], sata unmount\n");
+        sys_write_str("Tablet SD: sd flash FILE SERIAL CAPACITY (serial decimal/0x hex, capacity sectors)\n");
+        return false;
+    }
+    if command_equals(command, b"sd") || command.starts_with(b"sd ") {
+        sd_command(command.get(3..).unwrap_or_default(), &cwd[..*cwd_length]);
         return false;
     }
     if command_equals(command, b"sata") || command.starts_with(b"sata ") {

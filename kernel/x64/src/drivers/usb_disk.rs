@@ -102,7 +102,7 @@ fn command(
     done.then_some(()).ok_or(error)
 }
 
-struct UsbDisk {
+pub struct UsbDisk {
     index: usize,
     sectors: u64,
     writable: bool,
@@ -154,13 +154,14 @@ impl BlockDevice for UsbDisk {
     }
 }
 
-type Files = Fat32<UsbVolume<'static, UsbDisk>>;
+pub(crate) type Files = Fat32<UsbVolume<'static, UsbDisk>>;
+pub(crate) type UsbMounts = Mounts<Files, { xhci::MAX_SLOTS }>;
 static mut FILES: MaybeUninit<Mounts<Files, { xhci::MAX_SLOTS }>> = MaybeUninit::uninit();
 
 fn probe(index: usize, port: u32, interface: u8, mounts: &mut Mounts<Files, { xhci::MAX_SLOTS }>) {
     let slot = index as u32 + 1;
     let storage = unsafe { &mut (*addr_of_mut!(STORAGE))[index] };
-    let storage = storage.insert(Storage::new(Pipe { slot }, interface));
+    let storage = storage.insert(Storage::new(Pipe { slot }, interface).with_sync16_fallback());
     let ready = run(storage, &mut [], |progress| {
         (progress == Progress::Initialized).then_some(true)
     });
@@ -209,7 +210,7 @@ pub fn mount(disks: [Option<(u32, u8)>; xhci::MAX_SLOTS]) {
         let disk = files.device_mut().device_mut();
         // Check once per device before letting any mount send writes.
         // A rejected flush is not proof that the device has no volatile cache.
-        disk.writable = *cache_sync[disk.index].get_or_insert_with(|| {
+        let sync_ok = *cache_sync[disk.index].get_or_insert_with(|| {
             if command(disk.index, Request::Sync, 0, &mut []).is_ok() {
                 return true;
             }
@@ -218,6 +219,7 @@ pub fn mount(disks: [Option<(u32, u8)>; xhci::MAX_SLOTS]) {
             }
             false
         });
+        disk.writable = sync_ok;
         if legacy { legacy_writable = disk.writable; }
         disk.writable
     });

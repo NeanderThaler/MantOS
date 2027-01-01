@@ -81,6 +81,15 @@ pub unsafe fn mount_card(files: &'static mut dyn FileSystem) {
     (*addr_of_mut!(FILES)).inner_mut().inner.mount(files);
 }
 
+/// Removes the `/sd` mount after a raw flash may have changed the card.
+///
+/// # Safety
+/// Interrupts must be disabled and the card lock held, so no filesystem user
+/// can be in the middle of an operation.
+pub unsafe fn unmount_card() {
+    (*addr_of_mut!(FILES)).inner_mut().inner.unmount();
+}
+
 /// Shows `/usb` in the list of `/` while there is a stick.
 ///
 /// # Safety
@@ -362,6 +371,52 @@ fn dispatch_screen(number: u64, first: u64, second: u64, third: u64) -> u64 {
     mantos_core::screen::dispatch::<Pi, screen::Display>(number, first, second, third)
 }
 
+/// Streams one raw image. Interrupts run during file I/O, hashing, writing,
+/// flushing and readback; only short card-lock transitions disable them.
+#[cfg(feature = "tab")]
+fn flash_sd(path: u64, confirmation: u64, output: u64) -> u64 {
+    use crate::tab::storage;
+    use mantos_core::sd_flash::FlashError;
+    use mantos_core::sd_flash_abi::{SdFlashConfirmation, SdFlashReport};
+
+    let mut name = [0; 512];
+    let Some(name) = copy_path::<Pi>(path, &mut name) else {
+        return FlashError::InvalidArgument.code() as u64;
+    };
+    let mut token = [0; 16];
+    if confirmation == 0 || !Pi::copy_from_user(confirmation, &mut token) {
+        return FlashError::InvalidArgument.code() as u64;
+    }
+    let Some(confirmation) = SdFlashConfirmation::from_bytes(&token) else {
+        return FlashError::InvalidArgument.code() as u64;
+    };
+    if confirmation.reserved != 0 {
+        return FlashError::InvalidArgument.code() as u64;
+    }
+    let mut report = SdFlashReport::empty();
+    if output == 0 || !Pi::copy_to_user(output, report.as_bytes()) {
+        return FlashError::InvalidArgument.code() as u64;
+    }
+
+    let saved = crate::interrupts::interrupt_save();
+    // Keep the source stable while streaming; timer interrupts still run.
+    crate::sched::hold();
+    crate::interrupts::enable_interrupts();
+    let result = storage::flash_image(name, confirmation, &mut report);
+    let code = match result {
+        Ok(()) => 0,
+        Err(error) => error.code(),
+    };
+    let copied = Pi::copy_to_user(output, report.as_bytes());
+    crate::sched::release();
+    let _ = crate::interrupts::interrupt_save();
+    crate::interrupts::interrupt_restore(saved);
+    if !copied {
+        return FlashError::InvalidArgument.code() as u64;
+    }
+    code as u64
+}
+
 /// Runs with interrupts disabled on the kernel stack of the process.
 #[no_mangle]
 extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -> u32 {
@@ -378,6 +433,8 @@ extern "C" fn kernel_syscall(number: u32, first: u32, second: u32, third: u32) -
         SYS_KERNEL_RELOAD => reload_kernel(first, second),
         #[cfg(feature = "tab")]
         SYS_KERNEL_INSTALL => install_kernel(first),
+        #[cfg(feature = "tab")]
+        SYS_SD_FLASH => flash_sd(first, second, third),
         #[cfg(feature = "tab")]
         SYS_WIFI_SCAN => crate::tab::wifi_control::scan(),
         #[cfg(feature = "tab")]

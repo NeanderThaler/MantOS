@@ -104,6 +104,9 @@ pub const SYS_NET_PEER6: u64 = 147;
 pub const SYS_UDP_RECV6: u64 = 148;
 pub const SYS_SATA: u64 = 149;
 pub const SYS_EXECUTABLE_PATH: u64 = 150;
+pub const SYS_KERNEL_USB: u64 = 151;
+/// Tablet only: stream one raw image after exact card confirmation.
+pub const SYS_SD_FLASH: u64 = 152;
 pub const SATA_MOUNT_RO: u64 = 0;
 pub const SATA_MOUNT_RW: u64 = 1;
 pub const SATA_UNMOUNT: u64 = 2;
@@ -247,6 +250,7 @@ fn dispatch_inner<T: Target>(number: u64, first: u64, second: u64, third: u64) -
         SYS_NET_ADAPTER => crate::net_adapter_abi::NET_ADAPTER_UNAVAILABLE as u64,
         SYS_WIFI_DRIVER => crate::wifi_driver_abi::WIFI_DRIVER_UNAVAILABLE as u64,
         SYS_SATA => SATA_UNAVAILABLE,
+        SYS_SD_FLASH => crate::sd_flash::FlashError::Unavailable.code() as u64,
         SYS_MODULE_STATUS => crate::modules::status_call::<T>(first, second) as u64,
         SYS_MODULE_CONTROL => crate::modules::control_call::<T>(first, second, third) as u64,
         SYS_MODULE_LIST => crate::modules::list_call::<T>(first, second, third),
@@ -304,7 +308,7 @@ fn dispatch_inner<T: Target>(number: u64, first: u64, second: u64, third: u64) -
         SYS_FILE_CLOSE => crate::io::close_file_call::<T>(first),
         SYS_FILE_STATUS => crate::io::file_status_call::<T>(first, second),
         SYS_FOLDER_READ => file_calls::folder_read::<T>(first, second, third),
-        SYS_KERNEL_INSTALL | SYS_KERNEL_RELOAD => u64::MAX,
+        SYS_KERNEL_INSTALL | SYS_KERNEL_RELOAD | SYS_KERNEL_USB => u64::MAX,
         SYS_TERMINAL_CREATE => terminal_calls::create::<T>() as u64,
         SYS_TERMINAL_BIND => terminal_calls::bind::<T>(first) as u64,
         SYS_TERMINAL_SEND => terminal_calls::send::<T>(first, second) as u64,
