@@ -4,16 +4,22 @@ use crate::files::{FileError, FileSystem};
 
 /// Serves the folder `name` from a file system which is set at run time, and all
 /// other paths from `inner`. Without one, everything comes from `inner`.
-pub struct WithMount<F> {
+pub struct WithMount<F, M: FileSystem + ?Sized + 'static = dyn FileSystem> {
     pub inner: F,
     name: &'static str,
-    mounted: Option<&'static mut dyn FileSystem>,
+    mounted: Option<&'static mut M>,
     identity_base: u64,
     writable: bool,
 }
 
 impl<F> WithMount<F> {
     pub const fn new(inner: F, name: &'static str) -> Self {
+        Self::new_typed(inner, name)
+    }
+}
+
+impl<F, M: FileSystem + ?Sized + 'static> WithMount<F, M> {
+    pub const fn new_typed(inner: F, name: &'static str) -> Self {
         Self {
             inner,
             name,
@@ -23,13 +29,13 @@ impl<F> WithMount<F> {
         }
     }
 
-    pub fn mount(&mut self, files: &'static mut dyn FileSystem) {
+    pub fn mount(&mut self, files: &'static mut M) {
         self.mount_with_policy(files, 0, true);
     }
 
     /// Offsets the mounted filesystem's file identities. The caller must
     /// reserve a disjoint range for each mount, including previous mounts.
-    pub fn mount_with_policy(&mut self, files: &'static mut dyn FileSystem, base: u64, writable: bool) {
+    pub fn mount_with_policy(&mut self, files: &'static mut M, base: u64, writable: bool) {
         self.mounted = Some(files);
         self.identity_base = base;
         self.writable = writable;
@@ -43,6 +49,10 @@ impl<F> WithMount<F> {
         self.mounted.is_some()
     }
 
+    pub fn parts(&mut self) -> Option<(&mut F, &mut M)> {
+        Some((&mut self.inner, self.mounted.as_deref_mut()?))
+    }
+
     fn is_routed(&self, path: &str) -> bool {
         let path = path.strip_prefix('/').unwrap_or(path);
         let (first, _) = path.split_once('/').unwrap_or((path, ""));
@@ -50,7 +60,7 @@ impl<F> WithMount<F> {
     }
 
     /// The mounted file system and the path inside it, if `path` leads there.
-    fn route<'a>(&mut self, path: &'a str) -> Option<(&mut dyn FileSystem, &'a str)> {
+    fn route<'a>(&mut self, path: &'a str) -> Option<(&mut M, &'a str)> {
         let path = path.strip_prefix('/').unwrap_or(path);
         let (first, rest) = path.split_once('/').unwrap_or((path, ""));
         if !first.eq_ignore_ascii_case(self.name) {
@@ -63,7 +73,7 @@ impl<F> WithMount<F> {
     fn result_route<'a>(
         &mut self,
         path: &'a str,
-    ) -> Result<Option<(&mut dyn FileSystem, &'a str)>, FileError> {
+    ) -> Result<Option<(&mut M, &'a str)>, FileError> {
         let path = path.strip_prefix('/').unwrap_or(path);
         let (first, rest) = path.split_once('/').unwrap_or((path, ""));
         if !first.eq_ignore_ascii_case(self.name) {
@@ -79,7 +89,7 @@ impl<F> WithMount<F> {
     }
 }
 
-impl<F: FileSystem> FileSystem for WithMount<F> {
+impl<F: FileSystem, M: FileSystem + ?Sized + 'static> FileSystem for WithMount<F, M> {
     fn list(&mut self, path: &str, entry: &mut dyn FnMut(&[u8], bool)) -> bool {
         if let Some((files, rest)) = self.route(path) {
             return files.list(rest, entry);

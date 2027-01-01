@@ -1027,6 +1027,8 @@ fn kernel_command(argument: &[u8], cwd: &[u8]) {
     match words.next() {
         None => kernel_status(),
         Some(b"status") if words.next().is_none() => kernel_status(),
+        Some(b"usb-stage") => kernel_usb_command(words, cwd, true),
+        Some(b"usb-publish") => kernel_usb_command(words, cwd, false),
         Some(b"install") => {
             let Some(file) = words.next() else {
                 sys_write_error_str("Usage: kernel install FILE\n");
@@ -1086,7 +1088,50 @@ fn kernel_command(argument: &[u8], cwd: &[u8]) {
                 _ => "kernel: the file cannot be started\n",
             });
         }
-        _ => sys_write_error_str("Usage: kernel [status|install FILE|reload FILE]\n"),
+        _ => sys_write_error_str("Usage: kernel [status|install FILE|reload FILE|usb-stage|usb-publish]\n"),
+    }
+}
+
+fn kernel_usb_command<'a>(mut words: impl Iterator<Item = &'a [u8]>, cwd: &[u8], stage: bool) {
+    let parsed = (|| {
+        let mount = core::str::from_utf8(words.next()?).ok()?;
+        let source = if stage { Some(words.next()?) } else { None };
+        let size = core::str::from_utf8(words.next()?).ok()?.parse::<u32>().ok()?;
+        let digest = parse_digest(words.next()?)?;
+        words.next().is_none().then_some((mount, source, size, digest))
+    })();
+    let Some((mount, source, size, digest)) = parsed else {
+        sys_write_error_str(if stage {
+            "Usage: kernel usb-stage TARGET FILE BYTES SHA256\n"
+        } else {
+            "Usage: kernel usb-publish TARGET BYTES SHA256\n"
+        });
+        return;
+    };
+    let mut path = [0; path::PATH_CAPACITY];
+    let source = if let Some(file) = source {
+        let Some(path) = path::resolve(cwd, file, &mut path).and_then(|n| path_text(&path[..n])) else {
+            sys_write_error_str("kernel: invalid source path\n");
+            return;
+        };
+        Some(path)
+    } else { None };
+    match sdk::kernel_usb(mount, source, size, &digest) {
+        0 => sys_write_str(if stage {
+            "USB kernel staged; boot selector unchanged. Save boot.prev offline before publishing.\n"
+        } else {
+            "USB kernel published for next cold boot; offline rollback uses boot.prev.\n"
+        }),
+        error => sys_write_error_str(match error {
+            -1 => "kernel: not a supported BIOS USB boot or boot selector is invalid\n",
+            -2 => "kernel: target does not uniquely match the writable BIOS boot volume and selector\n",
+            -3 => "kernel: image header, length or SHA-256 mismatch\n",
+            -4 => "kernel: staged manifest, previous set or recovery selector is missing or invalid\n",
+            -6 => "kernel: not enough FAT32 space inside the BIOS RAM copy limit\n",
+            -7 => "kernel: publication uncertain; verify or restore boot.prev offline before restart\n",
+            -8 => "kernel: candidate slot is occupied; see offline recovery instructions\n",
+            _ => "kernel: USB or source I/O failed before publication\n",
+        }),
     }
 }
 

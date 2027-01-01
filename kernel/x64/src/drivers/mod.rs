@@ -15,7 +15,7 @@ pub mod tco;
 pub mod text_mode;
 pub mod timer;
 pub mod usb_disk;
-mod usb_mounts;
+pub(crate) mod usb_mounts;
 pub mod vga;
 pub mod xhci;
 
