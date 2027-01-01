@@ -42,6 +42,7 @@ if __name__ == '__main__':
     local = Path('mantos-lexicon')
     shutil.copytree(Path(package['manifest_path']).parent, local)
     replace(local / 'build.rs', 'Triple::from_str(&target)',
-            'Triple::from_str(if target == "x86_64-unknown-mantos" { "x86_64-unknown-none-elf" } else { &target })')
+            '// Select the x86-64 ELF ISA; MantOS target features supply the SSE2 ABI.\n'
+            '            Triple::from_str(if target == "x86_64-unknown-mantos" { "x86_64-unknown-none-elf" } else { &target })')
     with Path('Cargo.toml').open('a') as manifest_file:
         manifest_file.write('\n[patch.crates-io.target-lexicon]\npath = "mantos-lexicon"\n')

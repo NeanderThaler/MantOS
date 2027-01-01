@@ -21,6 +21,7 @@ mod program;
 mod random;
 mod sched;
 mod shell;
+mod usb_kernel_update;
 mod wifi;
 
 #[cfg(any(test, not(target_os = "none")))]
@@ -160,6 +161,7 @@ extern "C" fn kernel_main() -> ! {
     let _ = mantos_core::file_calls::reload_layout::<process::Pc>();
     kernel_update::watch();
     kernel_update::initialize(selected_set);
+    usb_kernel_update::initialize(ram_handoff);
     unsafe { crate::net::configure_from_disk() };
 
     arch::x86_64::idt::enable_interrupts();
@@ -179,6 +181,7 @@ extern "C" fn kernel_main() -> ! {
     }
     serial::write(b'\n');
 
+    sched::init_fp();
     sched::spawn(shell_thread);
     kernel_update::spawn_confirmation();
     arch::x86_64::idt::disable_interrupts();

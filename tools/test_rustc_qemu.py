@@ -3,7 +3,10 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from rustc_qemu import check_cargo_queries, check_offline_cargo_output, check_output, check_std_output
+from rustc_qemu import (
+    check_cargo_queries, check_float_thread_output, check_offline_cargo_output, check_output,
+    check_std_output,
+)
 
 
 class VersionCheck(unittest.TestCase):
@@ -43,6 +46,19 @@ class StdCheck(unittest.TestCase):
         ):
             with self.subTest(output=output), self.assertRaises(RuntimeError):
                 check_std_output(output)
+
+
+class FloatThreadCheck(unittest.TestCase):
+    def test_accepts_only_clean_thread_state_success(self):
+        check_float_thread_output(b"float thread ok\r\nmsh> ")
+        for output in (
+            b"float thread ok\r\nProgram ended with status 1\r\n",
+            b"float thread ok\r\nProgram stopped by a fault\r\n",
+            b"float thread ok extra\r\n",
+            b"float thread failed\r\n",
+        ):
+            with self.subTest(output=output), self.assertRaises(RuntimeError):
+                check_float_thread_output(output)
 
 
 class OfflineCargoCheck(unittest.TestCase):

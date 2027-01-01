@@ -32,7 +32,7 @@ struct Volume<F> {
     files: F,
 }
 
-pub(super) struct Mounts<F, const N: usize> {
+pub struct Mounts<F, const N: usize> {
     volumes: [[Option<Volume<F>>; MBR_PARTITION_COUNT]; N],
     legacy: Option<(usize, usize)>,
 }
@@ -92,6 +92,18 @@ impl<F, const N: usize> Mounts<F, N> {
         for volume in self.volumes.iter_mut().flatten().flatten() {
             volume.writable = enable(&mut volume.files);
         }
+    }
+
+    pub(crate) fn visit_volumes(&mut self, mut visit: impl FnMut(&mut F)) {
+        for volume in self.volumes.iter_mut().flatten().flatten() {
+            visit(&mut volume.files);
+        }
+    }
+
+    pub(crate) fn installer_volume(&mut self, name: &str) -> Option<&mut F> {
+        let ((disk, slot), rest) = self.locate(name).ok()?;
+        let volume = self.volumes[disk][slot].as_mut()?;
+        (self.legacy.is_none() && rest.is_empty() && volume.writable).then_some(&mut volume.files)
     }
 
     fn write_route<'a>(&mut self, path: &'a str) -> Option<(&mut F, &'a str)> {
