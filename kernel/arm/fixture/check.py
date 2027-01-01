@@ -12,7 +12,7 @@ import time
 
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "kernel/arm"))
+sys.path.insert(0, str(ROOT / "tools/checks/arm"))
 from check_native_log import ARMING_END, DTB, STUB, device_tree  # noqa: E402
 
 

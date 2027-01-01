@@ -12,7 +12,8 @@ from ipaddress import IPv6Address
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
-sys.path.insert(0, str(ROOT / 'kernel/arm'))
+sys.path.insert(0, str(ROOT / 'tools/checks/arm'))
+sys.path.insert(0, str(ROOT / 'tools/qemu'))
 from dns_qemu_test import DnsPeer, PEER_MAC, checksum, wait_serial
 from ping_qemu_test import type_ping_command
 from qemu_regression import _mcopy, _stop_process
