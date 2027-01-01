@@ -25,6 +25,7 @@
     {"name": "load", "target": "load_image", "output": "load"},
     {"name": "demo", "target": "demo_image", "output": "demo"},
     {"name": "webserver", "target": "webserver_image", "output": "webserver"},
+    {"name": "reverseproxy", "target": "reverseproxy_image", "output": "reverseproxy"},
     {"name": "fileserver", "target": "fileserver_image", "output": "fileserver"},
     {"name": "telnetd", "target": "telnetd_image", "output": "telnetd"},
     {"name": "passwd", "target": "passwd_image", "output": "passwd"},
