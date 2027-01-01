@@ -114,6 +114,10 @@ const NETWORK_APPLY_TICKS: u64 = 60 * 100;
 #[derive(Clone, Copy)]
 struct PendingNetworkApply {
     previous: NetworkConfig,
+    previous_config: Config,
+    previous_dhcp: DhcpClient,
+    previous_dhcp_bound: bool,
+    previous_fallback_start: u64,
     adapter: [u8; 6],
     token: u32,
     started: u64,
@@ -913,10 +917,18 @@ impl Stack {
         }
         let token = self.next_apply_token;
         let previous = self.settings;
+        let previous_config = self.config;
+        let previous_dhcp = self.dhcp;
+        let previous_dhcp_bound = self.dhcp_bound;
+        let previous_fallback_start = self.fallback_start;
         self.end_connections();
         self.configure_network_inner(candidate, true);
         self.pending_apply = PendingNetworkApply {
             previous,
+            previous_config,
+            previous_dhcp,
+            previous_dhcp_bound,
+            previous_fallback_start,
             adapter: previous.config.mac,
             token,
             started: self.now,
@@ -973,6 +985,13 @@ impl Stack {
         }
         self.end_connections();
         self.configure_network_inner(pending.previous, true);
+        self.config = pending.previous_config;
+        self.dhcp = pending.previous_dhcp;
+        if pending.previous.automatic {
+            self.dhcp.set_link(self.link == Link::Up, self.now);
+        }
+        self.dhcp_bound = pending.previous_dhcp_bound;
+        self.fallback_start = pending.previous_fallback_start;
     }
 
     pub fn current_settings(&self) -> NetworkConfig {
@@ -4135,6 +4154,24 @@ mod tests {
         stack.set_time(6000);
         stack.poll();
         assert_eq!(stack.config().ip, 0x0a00_0210);
+    }
+
+    #[test]
+    fn rollback_restores_dhcp_lease_and_address() {
+        let mut stack = automatic_stack(false);
+        lease(&mut stack);
+        let previous_ip = stack.config().ip;
+        let previous_settings = stack.current_settings();
+        let token = stack.apply_network(CANDIDATE);
+        assert!(token > 0);
+        assert_eq!(stack.config().ip, 0x0a00_0210);
+
+        stack.set_time(NETWORK_APPLY_TICKS);
+        stack.poll();
+        assert_eq!(stack.config().ip, previous_ip);
+        assert!(stack.has_dhcp_lease());
+        assert_eq!(stack.current_settings(), previous_settings);
+        assert_eq!(stack.confirm_network(token as u64), NETWORK_CONFIRM_EXPIRED);
     }
 
     #[test]
