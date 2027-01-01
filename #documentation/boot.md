@@ -24,7 +24,7 @@ sequenceDiagram
 
 The raw image has an MBR partition table and a FAT32 partition starting at sector 2048 in newly created images. `BOOT2.SYS` and `KERNEL.SYS` are in the partition root. `/MantOS/kernel/current` and `/MantOS/kernel/fallback` contain the 64-bit kernel image and its `set.yml` list. Updates use `/next`, `a`–`d`, and the checksummed `/MantOS/kernel/boot.st8` record to rotate complete sets without renaming folders.
 
-Stage 1 code is limited to 446 bytes in sector 0. The partition table begins at byte 446. An eight-sector continuation immediately before the FAT32 partition is loaded at `0xC000`. The installer rejects partitions without this space. The legacy recovery slot at LBA 1 is unchanged.
+Stage 1 code is limited to 446 bytes in sector 0. The partition table begins at byte 446. An eight-sector continuation immediately before the FAT32 partition is loaded at `0xC000`. The installer rejects partitions without this space. The legacy recovery slot starts at LBA 1 and holds a raw 64-bit kernel of at most 768 KiB; everything after the image in that area must be zero.
 
 Use `tools/misc/make_disk.py` for disposable images. Its `--output` must be a regular image file, never a USB stick or other block device. It has no physical-device installation mode. The supported creation and update procedure for the repository's `mantoshdd.img` is in [Building and running](../README.md#building-and-running). Tests do not write the owner's `mantoshdd.img`.
 
