@@ -137,16 +137,22 @@ The values for the registers are those that LineageOS has while adb works, read 
 
 ## Kernels on the card
 
-`kernel install FILE` writes a tablet image to the card, reads it back and marks it as the one to try ([kernel_store.rs](../kernel/arm/rust/src/tab/kernel_store.rs)). Writing takes about 15 s for an image of 2.2 MB, during which MantOS does nothing else. The files keep their size, so MantOS changes neither the FAT nor a directory ([card_files.rs](../kernel/arm/rust/src/tab/card_files.rs)). Make them once from LineageOS:
+`kernel install FILE` writes a tablet image to the card and marks it as the one to try only after readback matches the original size and SHA-256 ([kernel_store.rs](../kernel/arm/rust/src/tab/kernel_store.rs)). It refuses while the running card kernel is still on trial. Writing took about 15 s for a 2.2 MB image in the earlier physical test; MantOS does nothing else during the operation. The files keep their size, so MantOS changes neither the FAT nor a directory ([card_files.rs](../kernel/arm/rust/src/tab/card_files.rs)). Make them once from LineageOS:
 
 ```powershell
 adb root
 adb shell "cd /mnt/media_rw/XXXX-XXXX/mantos && mkdir -p kernel && cd kernel && dd if=/dev/zero of=a.img bs=1048576 count=3 && dd if=/dev/zero of=b.img bs=1048576 count=3 && for f in state a.sum b.sum; do dd if=/dev/zero of=$f bs=512 count=1; done; sync"
 ```
 
-Running this again empties the kernels on the card.
+Running this again empties the kernels on the card. Do not use it to prepare a test on an existing card. Before any approved test that writes kernel files, back up all five files and verify the backup against the originals. Keep backups private: the images can contain credentials. Do not run a card-only test if the boot image would also write another prepared file, such as `mantos/log.txt`.
 
-The MantOS in the recovery partition is also the loader: when it boots, it reads the kernel from the card, checks its size and SHA-256 and starts it from memory. A new kernel gets one trial start and stays only once it has a network address; without Wi-Fi firmware in the build, after a minute. If it fails, the installed MantOS takes over and leaves the card alone until the next boot; then the kernel before starts from the card, or the installed one if there is none. A confirmed kernel from the card is not reset for lack of a network. A kernel started with `kernel reload` or `tools/trials/tablet/push.py` does not look at the card.
+The MantOS in the recovery partition is also the loader: when it boots, it reads the kernel from the card, checks its size and SHA-256 and starts it from memory. With Wi-Fi firmware, a trial needs a network address within three minutes. A build without Wi-Fi firmware instead confirms after a minute of running. If a trial fails, the installed MantOS can take over without starting the card image again in that boot; the next fresh recovery boot selects the previous confirmed image, or runs the installed one if none is usable. A confirmed card kernel is not reset for lack of a network. A kernel started with `kernel reload` or with `tools/trials/tablet/push.py` in its default mode does not select a kernel from the card.
+
+`kernel rollback` verifies the previous card image and selects it as current for the next boot from recovery. It needs two previously confirmed card images and does not restart or change the running kernel. An install reuses the older slot, so there is no previous slot to select until the new trial has been confirmed. `kernel version` (also shown by `kernel status` on the tablet) reports the **running** image's `mantos-XXXXXXXX` build ID, matching the build output and boot log.
+
+There is no automatic restart into recovery from MantOS: `restart` returns to LineageOS. A staged or rolled back kernel is selected only on a fresh boot into a recovery partition that already contains a MantOS loader. If recovery instead contains TWRP, deploying MantOS there is a separate operation and requires separate approval.
+
+[PR #145](https://github.com/NeanderThaler/MantOS/pull/145) verified a physical install, trial, confirmation and fallback after a panic. Host tests cover rejecting a damaged image, a one-shot trial that never confirms, failed or partial install writes, mismatched readback and rollback validation. The entry probe models arming the watchdog and a reset during a trial; it does not run the tablet kernel or exercise the real watchdog, Wi-Fi or card controller. Physical rollback, version reporting, network staging, damaged-image fallback, an early hang, a no-network trial and interruption during install remain unverified for this change.
 
 A kernel image holds the Wi-Fi and system passwords it was built with, so whoever takes the card can read them.
 
@@ -166,7 +172,7 @@ To upload the same image and stage it on the prepared card instead, add `--insta
 py tools/trials/tablet/push.py target/tab/tab-system.img TABLET-ADDRESS --env .env --install
 ```
 
-This runs `kernel install FILE`, which writes the image and reads it back. The successful shell response is `kernel: written to the card. It gets one trial start at the next boot from recovery.`; `push.py` accepts only this tablet confirmation, not the PC response. A rejected, missing or ambiguous response is an error. A successful install stages one trial at the next restart. It does not reload the running kernel, restart the tablet or make the new kernel active.
+This runs `kernel install FILE`, which writes the image and reads it back. The successful shell response is `kernel: written to the card. It gets one trial start at the next boot from recovery.`; `push.py` accepts only this tablet confirmation, not the PC response. A rejected, missing or ambiguous response is an error. A successful install stages one trial at the next boot from MantOS recovery. It does not reload the running kernel, restart the tablet or make the new kernel active.
 
 `cat /tmp/previous.log` shows the end of the log of the run before, when no LineageOS ran in between: after a reload. It is not kept once that log has grown beyond 256 KiB and wrapped.
 

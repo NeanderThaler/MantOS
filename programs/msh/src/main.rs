@@ -929,6 +929,10 @@ fn print_kernel_set(label: &str, path: &str) {
 }
 
 fn kernel_status() {
+    if let Some(version) = sdk::kernel_version() {
+        print_kernel_version(version);
+        return;
+    }
     let paths = [
         "/MantOS/kernel/current/set.yml", "/MantOS/kernel/fallback/set.yml",
         "/MantOS/kernel/next/set.yml", "/MantOS/kernel/a/set.yml",
@@ -1044,6 +1048,15 @@ fn kernel_install_message(result: i64, arm: bool) -> Result<&'static str, &'stat
     })
 }
 
+fn print_kernel_version(version: u32) {
+    let mut text = *b"running kernel: mantos-00000000\n";
+    let digits = b"running kernel: mantos-".len();
+    for (i, digit) in text[digits..digits + 8].iter_mut().enumerate() {
+        *digit = b"0123456789abcdef"[((version >> (28 - 4 * i)) & 15) as usize];
+    }
+    sys_write_str(core::str::from_utf8(&text).unwrap());
+}
+
 fn kernel_command(argument: &[u8], cwd: &[u8]) {
     let mut words = argument.split(|byte| *byte == b' ').filter(|word| !word.is_empty());
     match words.next() {
@@ -1051,6 +1064,17 @@ fn kernel_command(argument: &[u8], cwd: &[u8]) {
         Some(b"status") if words.next().is_none() => kernel_status(),
         Some(b"usb-stage") => kernel_usb_command(words, cwd, true),
         Some(b"usb-publish") => kernel_usb_command(words, cwd, false),
+        Some(b"version") if words.next().is_none() => match sdk::kernel_version() {
+            Some(version) => print_kernel_version(version),
+            None => sys_write_error_str("kernel: running build ID is not available\n"),
+        },
+        Some(b"rollback") if words.next().is_none() => match sdk::kernel_rollback() {
+            0 => sys_write_str("kernel: previous card kernel selected for the next boot from recovery\n"),
+            -2 => sys_write_error_str("kernel: no previous card kernel\n"),
+            -3 => sys_write_error_str("kernel: previous kernel could not be verified or the card failed\n"),
+            -7 => sys_write_error_str("kernel: the card has no prepared kernel files\n"),
+            _ => sys_write_error_str("kernel: card rollback is not supported\n"),
+        },
         Some(b"install") => {
             let Some(file) = words.next() else {
                 sys_write_error_str("Usage: kernel install FILE\n");
@@ -1101,7 +1125,7 @@ fn kernel_command(argument: &[u8], cwd: &[u8]) {
                 _ => "kernel: the file cannot be started\n",
             });
         }
-        _ => sys_write_error_str("Usage: kernel [status|install FILE|reload FILE|usb-stage|usb-publish]\n"),
+        _ => sys_write_error_str("Usage: kernel [status|version|install FILE|rollback|reload FILE [SHA256]|usb-stage|usb-publish]\n"),
     }
 }
 
@@ -1518,7 +1542,7 @@ fn handle_simple_command(
         return true;
     }
     if command_equals(command, b"help") {
-        sys_write_str("Commands: help, exit, date, battery, ip, ls [path], cat <path>, rm ENTRY..., mkdir DIRECTORY, mv FROM TO, cp FROM TO, edit [file], nano [file], cd [path], pwd, path [dirs], layout, log [-f], restart, [executable], spawn <executable>, wait <pid>, ps, kill <pid>, module [start NAME|stop NAME|replace NAME PATH], kernel [status|install FILE|reload FILE], settings [list [START]|info NAME|get NAME|set NAME VALUE...|reset NAME...]\n");
+        sys_write_str("Commands: help, exit, date, battery, ip, ls [path], cat <path>, rm ENTRY..., mkdir DIRECTORY, mv FROM TO, cp FROM TO, edit [file], nano [file], cd [path], pwd, path [dirs], layout, log [-f], restart, [executable], spawn <executable>, wait <pid>, ps, kill <pid>, module [start NAME|stop NAME|replace NAME PATH], kernel [status|version|install FILE|rollback|reload FILE [SHA256]], settings [list [START]|info NAME|get NAME|set NAME VALUE...|reset NAME...]\n");
         sys_write_str("PC storage: sata mount PORT [PARTITION] [--rw], sata unmount\n");
         sys_write_str("Tablet SD: sd flash FILE SERIAL CAPACITY (serial decimal/0x hex, capacity sectors)\n");
         return false;

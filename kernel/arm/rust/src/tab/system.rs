@@ -411,8 +411,7 @@ unsafe fn start_from_card() {
 fn confirm_card_kernel() {
     use mantos_arm_smoke::tab::reload::{self, Source};
 
-    if reload::is_trial() && reload::source() == Source::CardTrial {
-        storage::confirm_kernel();
+    if reload::is_trial() && reload::source() == Source::CardTrial && storage::confirm_kernel() {
         reload::set_source(Source::Card);
     }
 }
