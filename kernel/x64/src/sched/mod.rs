@@ -16,15 +16,79 @@ pub const STACK_SIZE: u64 = 32768;
 /// The lowest word of each stack. A thread that overwrites it used too much.
 const STACK_GUARD: u64 = 0x5afe_57ac_5afe_57ac;
 
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+pub struct FxState([u8; 512]);
+
+impl FxState {
+    const fn new() -> Self {
+        let mut bytes = [0; 512];
+        bytes[0] = 0x7f;
+        bytes[1] = 0x03;
+        // FXSAVE uses an 8-bit abridged tag word; one means an empty register.
+        bytes[4] = 0xff;
+        bytes[24] = 0x80;
+        bytes[25] = 0x1f;
+        bytes[28] = 0xbf;
+        bytes[29] = 0xff;
+        Self(bytes)
+    }
+}
+
+#[cfg(not(test))]
+static DEFAULT_FX_STATE: FxState = FxState::new();
+
 /// What a thread needs while it does not run.
 #[derive(Clone, Copy)]
 pub struct Registers {
     rsp: u64,
     page_directory: u64,
     start: UserStart,
+    fx: *mut FxState,
 }
 
 static mut SCHEDULER: Scheduler<Context<Registers>> = Scheduler::new();
+
+pub fn init_fp() {
+    let flags = interrupt_save();
+    #[cfg(not(test))]
+    unsafe {
+        asm!("mov rax, cr4", "or rax, 0x200", "mov cr4, rax", out("rax") _, options(nostack));
+        // Clear EM and TS without touching PE or the other CR0 bits.
+        asm!("mov rax, cr0", "and rax, -13", "mov cr0, rax", out("rax") _, options(nostack));
+        asm!("fxrstor [{}]", in(reg) core::ptr::addr_of!(DEFAULT_FX_STATE), options(nostack));
+    }
+    interrupt_restore(flags);
+}
+
+#[cfg(not(test))]
+fn default_fx_state() -> FxState {
+    DEFAULT_FX_STATE
+}
+
+fn save_fp(state: *mut FxState) {
+    if state.is_null() {
+        return;
+    }
+    #[cfg(not(test))]
+    unsafe {
+        asm!("fxsave [{}]", in(reg) state, options(nostack));
+    }
+    #[cfg(test)]
+    let _ = state;
+}
+
+fn restore_fp(state: *const FxState) {
+    if state.is_null() {
+        return;
+    }
+    #[cfg(not(test))]
+    unsafe {
+        asm!("fxrstor [{}]", in(reg) state, options(nostack));
+    }
+    #[cfg(test)]
+    let _ = state;
+}
 
 extern "C" {
     fn switch_context(old_rsp: *mut u64, new_rsp: u64);
@@ -117,8 +181,12 @@ impl Hardware for Pc {
 
 impl Machine for Pc {
     type Registers = Registers;
-    const NO_REGISTERS: Registers =
-        Registers { rsp: 0, page_directory: 0, start: UserStart::empty() };
+    const NO_REGISTERS: Registers = Registers {
+        rsp: 0,
+        page_directory: 0,
+        start: UserStart::empty(),
+        fx: core::ptr::null_mut(),
+    };
     const STACK_BYTES: usize = STACK_SIZE as usize;
     const STACK_GUARD: usize = STACK_GUARD as usize;
     const USER_STACK_END: u64 = memory::USER_STACK_TOP;
@@ -152,8 +220,40 @@ impl Machine for Pc {
         registers.rsp = prepare_stack(stack as u64, user_mode_trampoline, start);
     }
 
+    fn init_thread_state(registers: &mut Registers) -> bool {
+        #[cfg(not(test))]
+        {
+            let Some(block) = physical::allocate_block(0) else {
+                return false;
+            };
+            let state = block.cast::<FxState>();
+            unsafe { state.write(default_fx_state()) };
+            registers.fx = state;
+        }
+        #[cfg(test)]
+        {
+            registers.fx = std::boxed::Box::into_raw(std::boxed::Box::new(FxState::new()));
+        }
+        true
+    }
+
+    fn free_thread_state(registers: &mut Registers) {
+        #[cfg(not(test))]
+        if !registers.fx.is_null() {
+            physical::free_block(registers.fx.cast::<u8>(), 0);
+            registers.fx = core::ptr::null_mut();
+        }
+        #[cfg(test)]
+        if !registers.fx.is_null() {
+            unsafe { drop(std::boxed::Box::from_raw(registers.fx)) };
+            registers.fx = core::ptr::null_mut();
+        }
+    }
+
     unsafe fn switch(to: usize, from: *mut Context<Registers>, next: *mut Context<Registers>) {
         activate_slot(to, next);
+        save_fp((*from).registers.fx);
+        restore_fp((*next).registers.fx);
         let old_rsp = core::ptr::addr_of_mut!((*from).registers.rsp);
         let new_rsp = (*next).registers.rsp;
         switch_context(old_rsp, new_rsp);
@@ -161,6 +261,7 @@ impl Machine for Pc {
 
     unsafe fn begin(first: usize, next: *mut Context<Registers>) -> ! {
         activate_slot(first, next);
+        restore_fp((*next).registers.fx);
         start_thread((*next).registers.rsp);
     }
 
@@ -225,6 +326,32 @@ pub fn on_timer_tick() {
 
 pub fn start() -> ! {
     unsafe { switching::start::<Pc>() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fx_state_is_aligned_and_has_the_architecture_defaults() {
+        assert_eq!(core::mem::align_of::<FxState>(), 16);
+        assert_eq!(core::mem::size_of::<FxState>(), 512);
+        assert!(core::mem::size_of::<mantos_core::sched::Places<Context<Registers>>>()
+            <= STACK_SIZE as usize);
+        let state = FxState::new();
+        assert_eq!(&state.0[..8], &[0x7f, 0x03, 0, 0, 0xff, 0, 0, 0]);
+        assert_eq!(&state.0[24..32], &[0x80, 0x1f, 0, 0, 0xbf, 0xff, 0, 0]);
+    }
+
+    #[test]
+    fn fx_allocation_is_initialized_and_released_once() {
+        let mut registers = <Pc as Machine>::NO_REGISTERS;
+        assert!(<Pc as Machine>::init_thread_state(&mut registers));
+        assert!(!registers.fx.is_null());
+        <Pc as Machine>::free_thread_state(&mut registers);
+        assert!(registers.fx.is_null());
+        <Pc as Machine>::free_thread_state(&mut registers);
+    }
 }
 
 #[no_mangle]

@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -49,7 +50,8 @@ class MantosTargetPatchTest(unittest.TestCase):
         source = target.read_text(encoding="utf-8")
         self.assertIn('llvm_target: "x86_64-unknown-mantos"', source)
         self.assertIn("os: crate::spec::Os::Mantos", source)
-        self.assertIn("rustc_abi: Some(RustcAbi::Softfloat)", source)
+        self.assertNotIn("RustcAbi::Softfloat", source)
+        self.assertIn('"-mmx,+sse,+sse2,-sse3,-ssse3,-sse4.1,-sse4.2,-avx,-avx2"', source)
         self.assertIn("relocation_model: RelocModel::Static", source)
         self.assertIn("panic_strategy: PanicStrategy::Unwind", source)
         self.assertIn(
@@ -68,6 +70,16 @@ class MantosTargetPatchTest(unittest.TestCase):
                 ),
             ],
         )
+
+    def test_json_target_uses_the_same_sse2_abi(self):
+        target = Path(__file__).parent / "std" / "x86_64-unknown-mantos.json"
+        spec = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual(
+            spec["features"],
+            "-mmx,+sse,+sse2,-sse3,-ssse3,-sse4.1,-sse4.2,-avx,-avx2",
+        )
+        self.assertNotIn("rustc-abi", spec)
+        self.assertNotIn("soft-float", spec["features"])
 
     def test_rejects_unexpected_pinned_source(self):
         spec = self.root / "compiler/rustc_target/src/spec/mod.rs"
