@@ -81,6 +81,7 @@ hdmi-desktop = ["hdmi"]
 [dependencies]
 mantos-core = { path = "../../shared" }
 rtl8188cus = { package = "mantos-rtl8188cus", path = "../../../drivers/rtl8188cus", optional = true }
+smsc95xx = { package = "mantos-smsc95xx", path = "../../../drivers/smsc95xx" }
 
 [profile.release]
 codegen-units = 1

@@ -12,6 +12,7 @@ version = "0.1.0"
 dependencies = [
  "mantos-core",
  "mantos-rtl8188cus",
+ "mantos-smsc95xx",
 ]
 
 [[package]]
@@ -24,3 +25,10 @@ dependencies = [
 [[package]]
 name = "mantos-rtl8188cus"
 version = "0.1.0"
+
+[[package]]
+name = "mantos-smsc95xx"
+version = "0.1.0"
+dependencies = [
+ "mantos-core",
+]

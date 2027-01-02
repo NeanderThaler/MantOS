@@ -1,0 +1,12 @@
+[package]
+name = "mantos-smsc95xx"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "smsc95xx"
+path = "src/lib.rs"
+
+[dependencies]
+mantos-core = { path = "../../kernel/shared" }
