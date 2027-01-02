@@ -173,7 +173,8 @@ fn read_folder(
         }
     }
     if let Err(error) = result {
-        for block in blocks.into_iter().flatten() {
+        // The last one first, which is what the memory can take back.
+        for block in blocks.into_iter().rev().flatten() {
             memory.free(block);
         }
         return Err(error);
@@ -240,14 +241,10 @@ pub mod pi {
 
     struct Pages;
 
-    fn order(length: usize) -> usize {
-        length.div_ceil(memory::PAGE).next_power_of_two().trailing_zeros() as usize
-    }
-
     impl Memory for Pages {
         fn allocate(&mut self, length: usize) -> Option<&'static mut [u8]> {
-            let block = memory::allocate_block(order(length))?;
-            // SAFETY: The block is at least this long and belongs to nobody else.
+            let block = memory::allocate_file(length)?;
+            // SAFETY: The block is this long and belongs to nobody else.
             unsafe {
                 block.write_bytes(0, length);
                 Some(core::slice::from_raw_parts_mut(block, length))
@@ -255,7 +252,7 @@ pub mod pi {
         }
 
         fn free(&mut self, block: &'static mut [u8]) {
-            memory::free_block(block.as_mut_ptr(), order(block.len()));
+            memory::free_file(block.as_mut_ptr(), block.len());
         }
     }
 
@@ -332,6 +329,95 @@ mod tests {
 
     fn heap(left: usize) -> Heap {
         Heap { left, freed: 0 }
+    }
+
+    /// The memory of the kernel for files, over a buffer of the host.
+    struct Reserved {
+        base: *mut u8,
+        arena: crate::memory::Arena,
+    }
+
+    impl Memory for Reserved {
+        fn allocate(&mut self, length: usize) -> Option<&'static mut [u8]> {
+            let at = self.arena.take(length)?;
+            // SAFETY: Inside the leaked buffer, and given out once.
+            Some(unsafe { core::slice::from_raw_parts_mut(self.base.add(at), length) })
+        }
+
+        fn free(&mut self, block: &'static mut [u8]) {
+            let at = block.as_ptr() as usize - self.base as usize;
+            self.arena.give_back(at, block.len());
+        }
+    }
+
+    /// A folder with one module.
+    struct OneModule {
+        manifest: std::vec::Vec<u8>,
+        module: std::vec::Vec<u8>,
+    }
+
+    impl KernelSetFiles for OneModule {
+        fn list(&mut self, _: &str, _: &mut dyn FnMut(&[u8], bool)) -> Result<bool, SetError> {
+            Ok(true)
+        }
+
+        fn is_directory(&mut self, _: &str) -> Result<bool, SetError> {
+            Ok(true)
+        }
+
+        fn read_range(
+            &mut self,
+            path: &str,
+            offset: u64,
+            output: &mut [u8],
+        ) -> Result<usize, SetError> {
+            let file = if path.ends_with("modules.yml") {
+                &self.manifest
+            } else {
+                &self.module
+            };
+            let start = file.len().min(offset as usize);
+            let length = output.len().min(file.len() - start);
+            output[..length].copy_from_slice(&file[start..start + length]);
+            Ok(length)
+        }
+    }
+
+    #[test]
+    fn a_module_larger_than_any_block_of_the_allocator_is_read() {
+        const LENGTH: usize = 100_000;
+        // The largest block of the allocator.
+        assert!(LENGTH > 4096 << (mantos_core::blocks::ORDERS - 1));
+        let module = std::vec![7; LENGTH];
+        let mut hash = mantos_core::sha256::Sha256::new();
+        hash.update(&module);
+        let digest: String = hash
+            .finish()
+            .iter()
+            .map(|byte| std::format!("{byte:02x}"))
+            .collect();
+        let manifest = std::format!(
+            "version: v1\nmodules:\n  big:\n    size: {LENGTH}\n    sha256: {digest}\n"
+        );
+        let mut files = OneModule {
+            manifest: manifest.into_bytes(),
+            module,
+        };
+        let buffer = Box::leak(std::vec![0u8; 1024 * 1024].into_boxed_slice());
+        let mut memory = Reserved {
+            base: buffer.as_mut_ptr(),
+            arena: crate::memory::Arena::new(0, buffer.len()),
+        };
+        let manifest = Box::leak(Box::new(None));
+        let mut entries = [EMPTY; MAX_MODULES];
+        let count = read_folder(
+            &mut files,
+            Folder::Current,
+            manifest,
+            &mut entries,
+            &mut memory,
+        );
+        assert_eq!(count, Ok(1));
     }
 
     #[test]
