@@ -1,0 +1,12 @@
+# This folder is the firmware cache. Nothing in it may be committed but the
+# fetch script and the descriptions.
+*
+!/.gitignore
+!/fetch_proprietary.py
+!/README.md
+!/avm-fritz-wlan-ac-430/
+!/avm-fritz-wlan-ac-430/README.md
+!/rtl8188cus-usb-dongle/
+!/rtl8188cus-usb-dongle/README.md
+!/galaxy-tab-s-sm-t805/
+!/galaxy-tab-s-sm-t805/README.md
