@@ -93,6 +93,23 @@ struct DirectoryEntry {
     long_count: usize,
 }
 
+/// The longest path whose place is remembered.
+const FOUND_PATH: usize = 128;
+
+/// Where the file found last is. Reading a file piece by piece asks for it
+/// again and again, and each search reads the folders on the way.
+#[derive(Clone, Copy)]
+struct Found {
+    path: [u8; FOUND_PATH],
+    length: usize,
+    attributes: u8,
+    first_cluster: u32,
+    file_size: u32,
+    modified_time: u64,
+    directory_lba: u64,
+    directory_offset: usize,
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 struct FolderPosition {
     cluster: u32,
@@ -236,6 +253,8 @@ pub struct Fat32<B: BlockDevice> {
     folder_cache: Option<FolderCache>,
     timestamp: u64,
     append_position: Option<AppendPosition>,
+    /// Forgotten before anything is written, see [`Fat32::look_up`].
+    found: Option<Found>,
     cleanup_error: Option<Fat32Error>,
     fsinfo: Option<Sector>,
     free_clusters: Option<u32>,
@@ -256,6 +275,7 @@ impl<B: BlockDevice> Fat32<B> {
             folder_cache: None,
             timestamp: 0,
             append_position: None,
+            found: None,
             cleanup_error: None,
             fsinfo,
             free_clusters,
@@ -366,6 +386,8 @@ impl<B: BlockDevice> Fat32<B> {
     }
 
     pub fn device_mut(&mut self) -> &mut B {
+        // The caller may change the volume behind our back.
+        self.found = None;
         &mut self.device
     }
 
@@ -406,7 +428,7 @@ impl<B: BlockDevice> Fat32<B> {
     }
 
     pub fn file_size(&mut self, path: &str) -> Result<u64, Fat32Error> {
-        Ok(u64::from(self.find_file(path)?.file_size))
+        Ok(u64::from(self.look_up(path)?.file_size))
     }
 
     pub fn list_directory(
@@ -606,7 +628,7 @@ impl<B: BlockDevice> Fat32<B> {
         }
         self.validate_file_chain(entry.first_cluster, SECTOR_SIZE)?;
         let lba = self.cluster_lba(entry.first_cluster, 0)?;
-        self.device.write_sector(lba, input)?;
+        self.write_device(lba, input)?;
         if touch {
             self.touch(&entry)?;
         }
@@ -645,7 +667,7 @@ impl<B: BlockDevice> Fat32<B> {
                 let mut output = [0u8; SECTOR_SIZE];
                 output[..count].copy_from_slice(&sector[..count]);
                 let target_lba = self.cluster_lba(target_cluster, target_sector)?;
-                self.device.write_sector(target_lba, &output)?;
+                self.write_device(target_lba, &output)?;
                 logical += count;
                 if logical < size {
                     source = self.advance_position(cluster, sector_index)?
@@ -813,7 +835,7 @@ impl<B: BlockDevice> Fat32<B> {
             let mut bytes = [0u8; SECTOR_SIZE];
             self.device.read_sector(lba, &mut bytes)?;
             bytes[start..start + count].copy_from_slice(&rest[..count]);
-            self.device.write_sector(lba, &bytes)?;
+            self.write_device(lba, &bytes)?;
             position += count as u64;
             rest = &rest[count..];
             if !rest.is_empty() && position % SECTOR_SIZE as u64 == 0 {
@@ -1047,8 +1069,7 @@ impl<B: BlockDevice> Fat32<B> {
         let offset = entry.directory_offset;
         sector[offset..offset + 11].copy_from_slice(&name);
         sector[offset + 12] = flags;
-        self.device
-            .write_sector(entry.directory_lba, &sector)
+        self.write_device(entry.directory_lba, &sector)
             .map_err(Fat32Error::Device)
     }
 
@@ -1080,8 +1101,7 @@ impl<B: BlockDevice> Fat32<B> {
         }
         sector[52..54].copy_from_slice(&((parent >> 16) as u16).to_le_bytes());
         sector[58..60].copy_from_slice(&(parent as u16).to_le_bytes());
-        self.device
-            .write_sector(lba, &sector)
+        self.write_device(lba, &sector)
             .map_err(Fat32Error::Device)?;
         self.flush()
     }
@@ -1096,8 +1116,7 @@ impl<B: BlockDevice> Fat32<B> {
                 .read_sector(slot.lba, &mut sector)
                 .map_err(Fat32Error::Device)?;
             sector[slot.offset] = 0xe5;
-            self.device
-                .write_sector(slot.lba, &sector)
+            self.write_device(slot.lba, &sector)
                 .map_err(Fat32Error::Device)?;
         }
         let mut sector = [0u8; SECTOR_SIZE];
@@ -1105,8 +1124,7 @@ impl<B: BlockDevice> Fat32<B> {
             .read_sector(entry.directory_lba, &mut sector)
             .map_err(Fat32Error::Device)?;
         sector[entry.directory_offset] = 0xe5;
-        self.device
-            .write_sector(entry.directory_lba, &sector)
+        self.write_device(entry.directory_lba, &sector)
             .map_err(Fat32Error::Device)
     }
 
@@ -1122,7 +1140,7 @@ impl<B: BlockDevice> Fat32<B> {
     }
 
     pub fn file_exists(&mut self, path: &str) -> bool {
-        match self.find_file(path) {
+        match self.look_up(path) {
             Ok(entry) => entry.attributes & ATTR_DIRECTORY == 0,
             Err(_) => false,
         }
@@ -1145,6 +1163,48 @@ impl<B: BlockDevice> Fat32<B> {
         }
         self.validate_file_chain(entry.first_cluster, file_size)?;
         self.read_entry_range(entry, 0, &mut output[..file_size], false, None)
+    }
+
+    /// [`Fat32::find_file`] for reading: the file found last is not searched
+    /// again. The entry comes without the places of its long name, which only
+    /// changes to the folder need.
+    fn look_up(&mut self, path: &str) -> Result<DirectoryEntry, Fat32Error> {
+        if let Some(found) = self.found {
+            if found.path.get(..found.length) == Some(path.as_bytes()) {
+                return Ok(DirectoryEntry {
+                    attributes: found.attributes,
+                    first_cluster: found.first_cluster,
+                    file_size: found.file_size,
+                    modified_time: found.modified_time,
+                    directory_lba: found.directory_lba,
+                    directory_offset: found.directory_offset,
+                    long_slots: [DirectorySlot::EMPTY; 20],
+                    long_count: 0,
+                });
+            }
+        }
+        let entry = self.find_file(path)?;
+        if path.len() <= FOUND_PATH {
+            let mut name = [0; FOUND_PATH];
+            name[..path.len()].copy_from_slice(path.as_bytes());
+            self.found = Some(Found {
+                path: name,
+                length: path.len(),
+                attributes: entry.attributes,
+                first_cluster: entry.first_cluster,
+                file_size: entry.file_size,
+                modified_time: entry.modified_time,
+                directory_lba: entry.directory_lba,
+                directory_offset: entry.directory_offset,
+            });
+        }
+        Ok(entry)
+    }
+
+    /// Every write goes through here, so that nothing stale is remembered.
+    fn write_device(&mut self, lba: u64, sector: &Sector) -> Result<(), BlockError> {
+        self.found = None;
+        self.device.write_sector(lba, sector)
     }
 
     fn find_file(&mut self, path: &str) -> Result<DirectoryEntry, Fat32Error> {
@@ -1174,7 +1234,7 @@ impl<B: BlockDevice> Fat32<B> {
         output: &mut [u8],
     ) -> Result<usize, Fat32Error> {
         let previous = self.read_position.take();
-        let entry = self.find_file(path)?;
+        let entry = self.look_up(path)?;
         let file_size = u64::from(entry.file_size);
         if offset >= file_size || output.is_empty() {
             return Ok(0);
@@ -1501,8 +1561,7 @@ impl<B: BlockDevice> Fat32<B> {
                 sector[offset..].fill(0);
             }
             sector[offset..offset + count].copy_from_slice(&rest[..count]);
-            self.device
-                .write_sector(lba, &sector)
+            self.write_device(lba, &sector)
                 .map_err(Fat32Error::Device)?;
             at += count;
             rest = &rest[count..];
@@ -1538,7 +1597,8 @@ impl<B: BlockDevice> Fat32<B> {
             .partition()
             .absolute_lba(relative)
             .map_err(Fat32Error::Partition)?;
-        self.device.write_sector(lba, sector)?;
+        let sector = *sector;
+        self.write_device(lba, &sector)?;
         self.fsinfo_dirty = false;
         Ok(())
     }
@@ -1653,8 +1713,7 @@ impl<B: BlockDevice> Fat32<B> {
         for index in 0..self.geometry.sectors_per_cluster() {
             let lba = self.cluster_lba(cluster, index)?;
             let sector = if index == 0 { first } else { &[0; SECTOR_SIZE] };
-            self.device
-                .write_sector(lba, sector)
+            self.write_device(lba, sector)
                 .map_err(Fat32Error::Device)?;
         }
         self.flush()
@@ -2022,8 +2081,7 @@ impl<B: BlockDevice> Fat32<B> {
                 None => {}
             }
         }
-        self.device
-            .write_sector(last.lba, &sector)
+        self.write_device(last.lba, &sector)
             .map_err(Fat32Error::Device)?;
         for sequence in 1..total {
             self.write_long_slot(run, component, total - sequence, sequence, total, checksum)?;
@@ -2050,8 +2108,7 @@ impl<B: BlockDevice> Fat32<B> {
             .map_err(Fat32Error::Device)?;
         if sector[0] != 0 {
             sector[..32].fill(0);
-            self.device
-                .write_sector(lba, &sector)
+            self.write_device(lba, &sector)
                 .map_err(Fat32Error::Device)?;
         }
         Ok(())
@@ -2076,8 +2133,7 @@ impl<B: BlockDevice> Fat32<B> {
             return Err(Fat32Error::InvalidName);
         }
         sector[slot.offset..slot.offset + 32].copy_from_slice(&entry);
-        self.device
-            .write_sector(slot.lba, &sector)
+        self.write_device(slot.lba, &sector)
             .map_err(Fat32Error::Device)
     }
 
@@ -2109,16 +2165,12 @@ impl<B: BlockDevice> Fat32<B> {
         sector[slot.offset..slot.offset + 32].copy_from_slice(&entry);
 
         if !slot.end_of_directory {
-            return self
-                .device
-                .write_sector(slot.lba, &sector)
+            return self.write_device(slot.lba, &sector)
                 .map_err(Fat32Error::Device);
         }
         let Some(next_lba) = slot.next_lba else {
             // A full final directory sector needs no following end marker.
-            return self
-                .device
-                .write_sector(slot.lba, &sector)
+            return self.write_device(slot.lba, &sector)
                 .map_err(Fat32Error::Device);
         };
         if next_lba == slot.lba {
@@ -2126,9 +2178,7 @@ impl<B: BlockDevice> Fat32<B> {
                 return Err(Fat32Error::Corrupt);
             }
             sector[slot.offset + 32..slot.offset + 64].fill(0);
-            return self
-                .device
-                .write_sector(slot.lba, &sector)
+            return self.write_device(slot.lba, &sector)
                 .map_err(Fat32Error::Device);
         }
 
@@ -2143,8 +2193,7 @@ impl<B: BlockDevice> Fat32<B> {
         let mut marker_written = false;
         if next_sector[0] != 0 {
             next_sector[..32].fill(0);
-            self.device
-                .write_sector(next_lba, &next_sector)
+            self.write_device(next_lba, &next_sector)
                 .map_err(Fat32Error::Device)?;
             self.flush()?;
             marker_written = true;
@@ -2155,11 +2204,9 @@ impl<B: BlockDevice> Fat32<B> {
         // next sector was prepared earlier, however, so put its original bytes
         // back before rolling back the new chain. If that restoration fails,
         // report the incomplete rollback explicitly.
-        if let Err(error) = self.device.write_sector(slot.lba, &sector) {
+        if let Err(error) = self.write_device(slot.lba, &sector) {
             if marker_written
-                && self
-                    .device
-                    .write_sector(next_lba, &original_next_sector)
+                && self.write_device(next_lba, &original_next_sector)
                     .is_err()
             {
                 return Err(Fat32Error::RollbackFailed);
@@ -2194,8 +2241,7 @@ impl<B: BlockDevice> Fat32<B> {
             sector[offset + 22..offset + 24].copy_from_slice(&time.to_le_bytes());
             sector[offset + 24..offset + 26].copy_from_slice(&date.to_le_bytes());
         }
-        self.device
-            .write_sector(entry.directory_lba, &sector)
+        self.write_device(entry.directory_lba, &sector)
             .map_err(Fat32Error::Device)
     }
 
@@ -2630,8 +2676,8 @@ impl<B: BlockDevice> Fat32<B> {
         let (first_fat, end_fat) = self.fat_write_range()?;
         for fat in first_fat..end_fat {
             let lba = self.fat_lba(fat, index)?;
-            self.device
-                .write_sector(lba, &self.fat.bytes)
+            let sector = self.fat.bytes;
+            self.write_device(lba, &sector)
                 .map_err(Fat32Error::Device)?;
         }
         Ok(())
@@ -2783,6 +2829,7 @@ impl<B: BlockDevice> Fat32<B> {
                 let maximum = ((new_size - logical) / SECTOR_SIZE).min(MAX_RUN_SECTORS);
                 let run = self.file_run(destination.0, destination.1, maximum)?;
                 let bytes = run.sectors * SECTOR_SIZE;
+                self.found = None;
                 self.device
                     .write_sectors(run.lba, &input[input_offset..input_offset + bytes])
                     .map_err(Fat32Error::Device)?;
@@ -2814,8 +2861,7 @@ impl<B: BlockDevice> Fat32<B> {
                     .copy_from_slice(&input[input_offset..input_offset + input_count]);
             }
             let lba = self.cluster_lba(destination.0, destination.1)?;
-            self.device
-                .write_sector(lba, &sector)
+            self.write_device(lba, &sector)
                 .map_err(Fat32Error::Device)?;
             logical += count;
             if logical < old_size && logical < new_size {
@@ -2963,7 +3009,7 @@ impl<B: BlockDevice> FileSystem for Fat32<B> {
     }
 
     fn identity(&mut self, path: &str) -> Option<u64> {
-        let entry = self.find_file(path).ok()?;
+        let entry = self.look_up(path).ok()?;
         Some(entry.directory_lba.wrapping_mul(SECTOR_SIZE as u64) + entry.directory_offset as u64)
     }
 
