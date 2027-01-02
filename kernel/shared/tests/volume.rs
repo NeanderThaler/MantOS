@@ -1,15 +1,22 @@
 //! Card images made in memory: what is found and read, and that the log file is
 //! all that gets written.
 
-use mantos_core::block::{BlockDevice, BlockError, Sector, SECTOR_SIZE};
+use mantos_core::block::{validate_sectors, BlockDevice, BlockError, Sector, SECTOR_SIZE};
 use mantos_core::files::FileSystem;
 use mantos_core::log_file::{self, LogError, LogFile, LogOnly, MAGIC};
 use mantos_core::volume::{scan, Kind, Table, Volume, VolumeInfo};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ReadCall {
+    Single(u64),
+    Run(u64, usize),
+}
 
 #[derive(Clone)]
 struct Disk {
     sectors: Vec<Sector>,
     written: Vec<u64>,
+    reads: Vec<ReadCall>,
 }
 
 impl Disk {
@@ -17,6 +24,7 @@ impl Disk {
         Self {
             sectors: vec![[0; SECTOR_SIZE]; count],
             written: Vec::new(),
+            reads: Vec::new(),
         }
     }
 
@@ -47,7 +55,19 @@ impl BlockDevice for Disk {
     }
 
     fn read_sector_data(&mut self, lba: u64, buffer: &mut Sector) -> Result<(), BlockError> {
+        self.reads.push(ReadCall::Single(lba));
         *buffer = self.sectors[lba as usize];
+        Ok(())
+    }
+
+    fn read_sectors(&mut self, lba: u64, buffer: &mut [u8]) -> Result<(), BlockError> {
+        let count = validate_sectors(lba, self.sector_count(), buffer.len())?;
+        self.reads.push(ReadCall::Run(lba, count));
+        for index in 0..count {
+            let offset = index * SECTOR_SIZE;
+            let sector = self.sectors[(lba + index as u64) as usize];
+            buffer[offset..offset + SECTOR_SIZE].copy_from_slice(&sector);
+        }
         Ok(())
     }
 
@@ -127,6 +147,17 @@ fn fat32() -> Image {
 
 /// A directory entry set of exFAT.
 fn entry_set(name: &str, directory: bool, contiguous: bool, first: u32, size: u64) -> Vec<u8> {
+    entry_set_valid(name, directory, contiguous, first, size, size)
+}
+
+fn entry_set_valid(
+    name: &str,
+    directory: bool,
+    contiguous: bool,
+    first: u32,
+    size: u64,
+    valid: u64,
+) -> Vec<u8> {
     let units: Vec<u16> = name.encode_utf16().collect();
     let names = units.len().div_ceil(15);
     let mut set = vec![0; 32 * (2 + names)];
@@ -136,7 +167,7 @@ fn entry_set(name: &str, directory: bool, contiguous: bool, first: u32, size: u6
     set[32] = 0xc0;
     set[33] = 1 | u8::from(contiguous) << 1;
     set[35] = units.len() as u8;
-    set[40..48].copy_from_slice(&size.to_le_bytes());
+    set[40..48].copy_from_slice(&valid.to_le_bytes());
     set[52..56].copy_from_slice(&first.to_le_bytes());
     set[56..64].copy_from_slice(&size.to_le_bytes());
     for (index, chunk) in units.chunks(15).enumerate() {
@@ -320,6 +351,21 @@ fn read(files: &mut impl FileSystem, path: &str) -> Vec<u8> {
     output
 }
 
+fn read_calls(volume: &mut Volume<LogOnly<Disk>>, start: usize, data: &[u64]) -> Vec<ReadCall> {
+    let disk = volume.device_mut().device();
+    disk.reads[start..]
+        .iter()
+        .copied()
+        .filter(|call| {
+            let lba = match *call {
+                ReadCall::Single(lba) => lba,
+                ReadCall::Run(lba, _) => lba,
+            };
+            data.contains(&lba)
+        })
+        .collect()
+}
+
 fn check_program(files: &mut impl FileSystem, path: &str) {
     assert_eq!(read(files, path), program());
     let mut part = [0; 600];
@@ -370,6 +416,100 @@ fn finds_and_reads_exfat_behind_a_gpt() {
     assert_eq!(
         read(&mut volume, "mantos/a long name, longer than one entry.TXT"),
         b"abc"
+    );
+}
+
+#[test]
+fn exfat_reads_contiguous_file_in_runs() {
+    let Image { disk, .. } = exfat();
+    let mut volume = mount(disk);
+    let start = volume.device_mut().device().reads.len();
+    assert_eq!(read(&mut volume, "mantos/BIN/Hello"), program());
+    let data = [134, 135, 136];
+    assert_eq!(
+        read_calls(&mut volume, start, &data),
+        [ReadCall::Run(134, 2), ReadCall::Single(136)]
+    );
+}
+
+#[test]
+fn exfat_reads_fragmented_file_in_runs() {
+    let Image { mut disk, log } = exfat();
+    for (index, &lba) in log.iter().enumerate() {
+        disk.sectors[lba as usize] =
+            core::array::from_fn(|i| ((index * SECTOR_SIZE + i) % 251) as u8);
+    }
+    let expected: Vec<u8> = log
+        .iter()
+        .flat_map(|&lba| disk.sectors[lba as usize])
+        .collect();
+    let mut volume = mount(disk);
+    let start = volume.device_mut().device().reads.len();
+    // Longer than the buffer of `read`.
+    let mut output = vec![0; expected.len()];
+    let length = volume.read_range("mantos/log.txt", 0, &mut output);
+    assert_eq!(length, Some(expected.len()));
+    assert_eq!(output, expected);
+    assert_eq!(
+        read_calls(&mut volume, start, &log),
+        [ReadCall::Run(log[0], 4), ReadCall::Run(log[4], 14)]
+    );
+}
+
+#[test]
+fn exfat_read_range_keeps_partial_sectors_single() {
+    let Image { disk, .. } = exfat();
+    let mut volume = mount(disk);
+    let start = volume.device_mut().device().reads.len();
+    let mut part = [0xaa; 600];
+    assert_eq!(
+        volume.read_range("mantos/BIN/Hello", 500, &mut part),
+        Some(600)
+    );
+    assert_eq!(part, program()[500..1100]);
+    let data = [134, 135, 136];
+    assert_eq!(
+        read_calls(&mut volume, start, &data),
+        [
+            ReadCall::Single(134),
+            ReadCall::Run(135, 1),
+            ReadCall::Single(136)
+        ]
+    );
+}
+
+#[test]
+fn exfat_zeroes_behind_valid_length() {
+    let Image { mut disk, .. } = exfat();
+    let valid = program();
+    let size = 4 * SECTOR_SIZE as u64;
+    let folder = [
+        entry_set("bin", true, true, 6, 512),
+        entry_set("log.txt", false, false, 8, 18 * 512),
+        entry_set_valid(
+            "A long name, longer than one entry.txt",
+            false,
+            true,
+            50,
+            size,
+            valid.len() as u64,
+        ),
+    ]
+    .concat();
+    disk.put(99, 0, &folder);
+    for lba in 144..148 {
+        disk.sectors[lba] = [0x5a; SECTOR_SIZE];
+    }
+    disk.put(144, 0, &valid);
+    let mut volume = mount(disk);
+    let start = volume.device_mut().device().reads.len();
+    let contents = read(&mut volume, "mantos/a long name, longer than one entry.TXT");
+    let mut expected = valid.clone();
+    expected.resize(size as usize, 0);
+    assert_eq!(contents, expected);
+    assert_eq!(
+        read_calls(&mut volume, start, &[144, 145, 146, 147]),
+        [ReadCall::Run(144, 2), ReadCall::Single(146)]
     );
 }
 

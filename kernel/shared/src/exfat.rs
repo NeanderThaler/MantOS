@@ -17,6 +17,7 @@ const ATTRIBUTE_DIRECTORY: u16 = 0x10;
 /// UTF-16 units of a name, and how many of them one name entry holds.
 const NAME_UNITS: usize = 255;
 const UNITS_PER_ENTRY: usize = 15;
+const MAX_RUN_SECTORS: usize = 256;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExFatError {
@@ -372,17 +373,47 @@ impl<B: BlockDevice> ExFat<B> {
             let position = offset + done as u64;
             let start = (position % SECTOR_SIZE as u64) as usize;
             let part = (SECTOR_SIZE - start).min(count - done);
-            let mut sector = [0; SECTOR_SIZE];
-            if position < node.valid {
-                let lba = self
-                    .chain_sector(&mut cursor, position / SECTOR_SIZE as u64)?
-                    .ok_or(ExFatError::Corrupt("file shorter than its size"))?;
-                self.device.read_sector(lba, &mut sector)?;
-                let valid = (node.valid - position).min(part as u64) as usize;
-                sector[start + valid..start + part].fill(0);
+            let full_valid_sector = start == 0
+                && part == SECTOR_SIZE
+                && node.valid.saturating_sub(position) >= SECTOR_SIZE as u64;
+            if !full_valid_sector {
+                let mut sector = [0; SECTOR_SIZE];
+                if position < node.valid {
+                    let lba = self
+                        .chain_sector(&mut cursor, position / SECTOR_SIZE as u64)?
+                        .ok_or(ExFatError::Corrupt("file shorter than its size"))?;
+                    self.device.read_sector(lba, &mut sector)?;
+                    let valid = (node.valid - position).min(part as u64) as usize;
+                    sector[start + valid..start + part].fill(0);
+                }
+                output[done..done + part].copy_from_slice(&sector[start..start + part]);
+                done += part;
+                continue;
             }
-            output[done..done + part].copy_from_slice(&sector[start..start + part]);
-            done += part;
+
+            let index = position / SECTOR_SIZE as u64;
+            let valid_sectors =
+                ((node.valid - position) / SECTOR_SIZE as u64).min(MAX_RUN_SECTORS as u64);
+            let maximum = ((count - done) / SECTOR_SIZE)
+                .min(MAX_RUN_SECTORS)
+                .min(valid_sectors as usize);
+            let lba = self
+                .chain_sector(&mut cursor, index)?
+                .ok_or(ExFatError::Corrupt("file shorter than its size"))?;
+            let mut sectors = 1;
+            while sectors < maximum {
+                let Some(next) = self.chain_sector(&mut cursor, index + sectors as u64)? else {
+                    break;
+                };
+                if next.checked_sub(lba) != Some(sectors as u64) {
+                    break;
+                }
+                sectors += 1;
+            }
+            let bytes = sectors * SECTOR_SIZE;
+            self.device
+                .read_sectors(lba, &mut output[done..done + bytes])?;
+            done += bytes;
         }
         Ok(count)
     }
