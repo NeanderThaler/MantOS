@@ -45,19 +45,31 @@ pub const TAB_LOG: usize = 0x1a00_0000;
 /// 16 MiB of cached RAM for the picture of the desktop, which the 2D accelerator
 /// shows on the screen. The kernel sees it at its physical address.
 pub const TAB_PICTURE: usize = 0x2080_0000;
+/// Cached RAM behind the picture for the Wi-Fi chip's firmware and settings
+/// from the microSD card. The kernel's 4 MiB have no room for them, and they
+/// are larger than the largest block of the allocator.
+pub const TAB_WIFI_FILES: usize = TAB_PICTURE + 16 * MIB;
+pub const TAB_WIFI_FILES_BYTES: usize = MIB;
 
 /// Galaxy Tab S 10.5. It has 3 GiB, but extra memory of programs starts at 1 GiB.
 pub const TAB: MemoryLayout = MemoryLayout {
     ram_start: 0x2000_0000,
     // With the Wi-Fi firmware.
     kernel_sections: 4,
-    // With the picture of the desktop at [`TAB_PICTURE`].
-    reserved: 24,
+    // Up to the end of [`TAB_WIFI_FILES`].
+    reserved: 25,
     ram_limit: 0x4000_0000,
     devices: (0x1000_0000, 0x1500_0000),
     // Holds other logs that survive a restart, from 0x25ff_0000 to 0x2644_0000.
     kept: &[(0x25f0_0000, 0x2650_0000)],
     windows: &[(TAB_SCREEN, 0x6700_0000, 16 * MIB), (TAB_LOG, 0x4000_0000, 2 * MIB)],
+};
+
+const _: () = {
+    use crate::tab::wifi_files::{FIRMWARE_ROOM, NVRAM_ROOM};
+
+    assert!(FIRMWARE_ROOM + NVRAM_ROOM <= TAB_WIFI_FILES_BYTES);
+    assert!(TAB_WIFI_FILES + TAB_WIFI_FILES_BYTES <= TAB.ram_start + TAB.reserved * MIB);
 };
 
 /// Where the kernel accesses the physical memory of a window now: in the window
