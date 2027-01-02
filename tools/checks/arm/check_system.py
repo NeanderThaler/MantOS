@@ -10,6 +10,7 @@ is checked by check_display.py and on the board. Passing is not hardware evidenc
 """
 
 import argparse
+import hashlib
 import importlib.util
 import itertools
 import os
@@ -278,7 +279,7 @@ class Neighbor:
         assert length == len(body), f"{path}: {len(body)} of {length} bytes"
         return int(head.split()[1]), body
 
-    def module_recovery(self, telnet):
+    def module_recovery(self, telnet, replacement="/bin/testmodule"):
         """Exercise fallback while the neighbor continues HTTP requests."""
         def call(request, expected):
             for _ in range(30):
@@ -309,7 +310,7 @@ class Neighbor:
         telnet.send(b"messages module-call crash\r\n")
         telnet.wait_for(b"msh> ")
         call(b"version", b"fallback")
-        telnet.send(b"module replace test-module /bin/testmodule\r\n")
+        telnet.send(f"module replace test-module {replacement}\r\n".encode())
         telnet.wait_for(b"msh> ")
         time.sleep(1)
         call(b"version", b"current")
@@ -560,7 +561,7 @@ class Connection:
 
 class System(Machine):
     def __init__(self, qemu, image, tree, directory, neighbor=None, keyboard=False, real_time=False,
-                 storage=None):
+                 storage=None, card=None):
         extra = ("-serial", f"unix:{neighbor.path}") if neighbor else ()
         if keyboard:
             extra += ("-device", "usb-kbd")
@@ -574,7 +575,7 @@ class System(Machine):
         # too long in the slow virtual time.
         real_time = real_time or keyboard or neighbor or storage
         serial = f"file:{directory / 'usb-serial.log'}" if storage and not neighbor else "null"
-        super().__init__(qemu, image, tree, None, directory, result="SYSTEM_RESULT", extra=extra,
+        super().__init__(qemu, image, tree, card, directory, result="SYSTEM_RESULT", extra=extra,
                          serial=serial, icount=None if real_time else "shift=8,sleep=off")
         self.dump = directory / "screen.bin"
 
@@ -756,17 +757,20 @@ class StickUser(Neighbor):
 
     def run(self):
         try:
-            self.link, _ = self.server.accept()
-            self.link.settimeout(60)
-            self.resolve()
-            self.telnet = Connection(self, 23)
-            self.telnet.wait_for(b"Password: ")
-            self.telnet.send(PASSWORD + b"\r\n")
-            self.telnet.wait_for(b"msh> ")
+            self.login()
             self.wait_for_stick(True)
             self.session(self)
         except Exception as error:
             self.error = f"{type(error).__name__}: {error}"
+
+    def login(self):
+        self.link, _ = self.server.accept()
+        self.link.settimeout(60)
+        self.resolve()
+        self.telnet = Connection(self, 23)
+        self.telnet.wait_for(b"Password: ")
+        self.telnet.send(PASSWORD + b"\r\n")
+        self.telnet.wait_for(b"msh> ")
 
     def command(self, text):
         self.telnet.send(text.encode() + b"\r\n")
@@ -782,6 +786,17 @@ class StickUser(Neighbor):
         while ("usb/\r\n" in self.command("ls /")) != present:
             assert time.monotonic() < deadline, f"the stick is not {'there' if present else 'gone'}"
             time.sleep(0.3)
+
+
+class SdUser(StickUser):
+    """The same shell session, without a stick to wait for."""
+
+    def run(self):
+        try:
+            self.login()
+            self.session(self)
+        except Exception as error:
+            self.error = f"{type(error).__name__}: {error}"
 
 
 def check_usb_files(qemu, image, tree, directory):
@@ -878,6 +893,109 @@ def check_usb_files(qemu, image, tree, directory):
     assert content == b"Hello\nHello\n", content
     print(f"      4 MiB written in {times['write']:.1f} s, 1 MiB read in {times['read']:.1f} s, "
           f"a program of 3 MiB copied and run twice in {times['large program']:.1f} s")
+
+
+def make_module_card(path, programs, damaged=False):
+    """A 64 MiB SD card whose p3 holds the test module as current and fallback."""
+    size, start = 64 * 1024 * 1024, 2048
+    mbr = bytearray(512)
+    entry = 446 + 2 * 16
+    mbr[entry + 4] = 0x0c
+    struct.pack_into("<2I", mbr, entry + 8, start, size // 512 - start)
+    mbr[510:512] = b"\x55\xaa"
+    with path.open("wb") as stream:
+        stream.write(mbr)
+        stream.truncate(size)
+    subprocess.run(["mkfs.fat", "--mbr=n", "-F", "32", f"--offset={start}", "-S", "512", str(path)],
+                   check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    volume = f"{path}@@{start * 512}"
+    subprocess.run(["mmd", "-i", volume, "::MantOS", "::MantOS/kernel"], check=True)
+    for folder in "current", "fallback":
+        module = (programs / f"testmodule-{folder}").read_bytes()
+        manifest = path.with_name("modules.yml")
+        manifest.write_text(f"version: v1\nmodules:\n  test-module:\n    size: {len(module)}\n"
+                            f"    sha256: {hashlib.sha256(module).hexdigest()}\n", newline="\n")
+        binary = path.with_name("test-module")
+        if damaged and folder == "current":
+            module = module[:-1] + bytes((module[-1] ^ 1,))
+        binary.write_bytes(module)
+        subprocess.run(["mmd", "-i", volume, f"::MantOS/kernel/{folder}"], check=True)
+        subprocess.run(["mcopy", "-i", volume, str(manifest), str(binary),
+                        f"::MantOS/kernel/{folder}/"], check=True)
+
+
+def check_sd_modules(qemu, image, tree, directory, programs, card_kind):
+    """Modules come from the SD card, which is only read. Without them the network stays."""
+    card = None
+    if card_kind != "missing":
+        card = directory / "sd.img"
+        make_module_card(card, programs, damaged=card_kind == "damaged")
+        before = hashlib.sha256(card.read_bytes()).digest()
+
+    def session(user):
+        if card_kind == "good":
+            user.module_recovery(user.telnet, "/MantOS/kernel/current/test-module")
+            return
+        if card_kind == "damaged":
+            deadline = time.monotonic() + 20
+            while "fallback" not in (output := user.command("messages module-call version")):
+                assert time.monotonic() < deadline, output
+                time.sleep(0.2)
+            assert "sd: current not used: ChecksumMismatch" in user.command("log")
+            return
+        assert "test-module off" in user.command("module")
+        assert "sd: no card" in user.command("log")
+
+    user = SdUser(directory, session)
+    user.thread.start()
+    user.machine = System(qemu, image, tree, directory, user, card=card)
+    try:
+        user.thread.join(300)
+        assert not user.thread.is_alive(), "the session did not end"
+        assert user.error is None, user.error
+        # Reading a card: reset, identification, selection and CMD17. Nothing else.
+        commands = {int(number) for number in re.findall(r"CMD(\d+)", user.machine.trace.read_text())}
+        assert commands <= {0, 2, 3, 7, 8, 9, 17, 41, 55}, commands
+        assert card is None or 17 in commands, commands
+    finally:
+        user.machine.process.kill()
+        user.machine.process.wait()
+    assert card is None or hashlib.sha256(card.read_bytes()).digest() == before, "the card changed"
+
+
+def check_sd_speed(qemu, image, tree, directory):
+    """Every setting reads the data of the card, which gets reading commands only."""
+    card = directory / "sd.img"
+    data = os.urandom(512 * 512)
+    with card.open("wb") as stream:
+        stream.truncate(64 * 1024 * 1024)
+        stream.seek(32768 * 512)
+        stream.write(data)
+    before = hashlib.sha256(card.read_bytes()).digest()
+
+    def session(user):
+        deadline = time.monotonic() + 30
+        while "sdspeed: done" not in (log := user.command("log")):
+            assert time.monotonic() < deadline, log
+            time.sleep(0.5)
+        print("\n".join("      " + line for line in log.splitlines() if "sdspeed" in line))
+        assert "sdspeed: done, 7/7 settings" in log, log
+        assert f"crc32 {zlib.crc32(data):08x}" in log, log
+
+    user = SdUser(directory, session)
+    user.thread.start()
+    user.machine = System(qemu, image, tree, directory, user, card=card)
+    try:
+        user.thread.join(300)
+        assert not user.thread.is_alive(), "the session did not end"
+        assert user.error is None, user.error
+        commands = {int(number) for number in re.findall(r"CMD(\d+)", user.machine.trace.read_text())}
+        assert commands <= {0, 2, 3, 6, 7, 8, 9, 12, 17, 18, 41, 55}, commands
+        assert {6, 12, 17, 18} <= commands, commands
+    finally:
+        user.machine.process.kill()
+        user.machine.process.wait()
+    assert hashlib.sha256(card.read_bytes()).digest() == before, "the card changed"
 
 
 def check_shell(qemu, image, tree, directory, keys=""):
@@ -988,6 +1106,8 @@ def main():
                         help="the last image, for the board, shows USB diagnostics if the network fails")
     parser.add_argument("--test-modules", action="store_true",
                         help="the last image, for the board, has the test module")
+    parser.add_argument("--sd-speed", action="store_true",
+                        help="the last image, for the board, measures how fast the SD card is read")
     parser.add_argument("--seconds", default="60",
                         help="how long the last image, for the board, runs")
     parser.add_argument("--only", help="run only scenarios containing this text")
@@ -1008,11 +1128,18 @@ def main():
     networked = keep(build("--serial-network", "--test-modules", "--startup", *STARTUP), "mantos-network")
     unlimited = keep(build("--seconds", "0", "--serial-network", *SHELL), "mantos-restart")
     usb_storage = keep(build("--seconds", "0", "--serial-network", "--usb-storage-write"), "mantos-usb-storage")
+    sd_modules = keep(build("--serial-network", "--sd-modules", "test-module", "missing-module",
+                            "--startup", *STARTUP), "mantos-sd-modules")
+    sd_speed = keep(build("--serial-network", "--sd-speed", "--startup", *STARTUP),
+                    "mantos-sd-speed") if args.sd_speed else None
+    # Built with --test-modules above; the card gets them, the image of sd_modules does not.
+    programs = networked.parent.parent / "programs"
     # The image for the board must be the last one; board_build.sh takes it.
     image = build("--address", args.address)
     board = [*(["--seconds", args.seconds] if args.seconds != "60" else []),
              *(["--usb-diagnosis"] if args.usb_diagnosis else []),
-             *(["--test-modules"] if args.test_modules else []), *(SHELL if args.shell else [])]
+             *(["--test-modules"] if args.test_modules else []),
+             *(["--sd-speed"] if args.sd_speed else []), *(SHELL if args.shell else [])]
     if board:
         image = keep(image, "mantos-status")
         board_image = build("--address", args.address, *board)
@@ -1040,6 +1167,9 @@ def main():
             args.qemu, unlimited, tree, path),
         "restart ends an unlimited run with a watchdog reset":
             lambda path: check_restart(args.qemu, unlimited, tree, path),
+        **{f"modules from an SD card: {kind} card": lambda path, kind=kind: check_sd_modules(
+            args.qemu, sd_modules, tree, path, programs, kind)
+           for kind in ("good", "damaged", "missing")},
         "a display that fails to start is reported":
             lambda path: check_failure(args.qemu, patched(image, path, spi, error), tree, path,
                                        SCREEN_STAGE),
@@ -1047,6 +1177,9 @@ def main():
             lambda path: check_failure(args.qemu, patched(image, path, present, fail), tree, path,
                                        STATUS_STAGE),
     }
+    if args.sd_speed:
+        cases["card speed: measured and only read"] = lambda path: check_sd_speed(
+            args.qemu, sd_speed, tree, path)
     if args.only:
         cases = {name: check for name, check in cases.items() if args.only in name}
     if args.shell:

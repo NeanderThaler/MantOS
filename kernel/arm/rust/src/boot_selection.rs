@@ -154,7 +154,7 @@ pub fn select_pi_stable_result(selection: Selection) -> Result<(&'static str, Se
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     extern crate std;
 
     use super::*;
@@ -801,7 +801,7 @@ mod tests {
     const P3_DATA: u64 = P3_START + 9;
     const FAT32_EOC: u32 = 0x0fff_fff8;
 
-    struct FakeFat32Device {
+    pub(crate) struct FakeFat32Device {
         sectors: Vec<Sector>,
         fail_read_lba: Option<u64>,
         writes: Rc<Cell<usize>>,
@@ -898,7 +898,7 @@ mod tests {
         [0; SECTOR_SIZE]
     }
 
-    fn fat32_p3_image() -> FakeFat32Device {
+    pub(crate) fn fat32_p3_image() -> FakeFat32Device {
         let mut device = FakeFat32Device::new(DEVICE_SECTORS);
         let mut mbr = [0; SECTOR_SIZE];
         let partition = 446 + 2 * 16;
@@ -974,6 +974,16 @@ mod tests {
             7,
             &stable_state(kernel_state::STATE_STABLE).encode(),
         );
+        device
+    }
+
+    /// The same image with the two sets in `current` and `fallback`.
+    pub(crate) fn fat32_p3_image_with_named_folders() -> FakeFat32Device {
+        let mut device = fat32_p3_image();
+        let mut kernel = put_directory(&mut device, 4);
+        put_entry(&mut kernel, 0, b"CURRENT    ", 0x10, 5, 0);
+        put_entry(&mut kernel, 1, b"FALLBACK   ", 0x10, 6, 0);
+        device.set_sector(data_lba(4), &kernel);
         device
     }
 

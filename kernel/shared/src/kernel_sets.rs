@@ -665,6 +665,54 @@ pub fn load_set_with<F: KernelSetFiles + ?Sized>(
     load_folder_with(files, folder.as_str())
 }
 
+fn read_modules_manifest<F: KernelSetFiles + ?Sized>(
+    files: &mut F,
+    folder: &str,
+) -> Result<ModuleManifest, SetError> {
+    let mut path_storage = [0u8; 128];
+    let path =
+        file_path(folder, "modules.yml", &mut path_storage).ok_or(SetError::InvalidManifest)?;
+    let mut bytes = [0u8; MODULES_MANIFEST_CAPACITY];
+    let length = read_bounded(files, path, &mut bytes)?;
+    let text = core::str::from_utf8(&bytes[..length]).map_err(|_| SetError::InvalidManifest)?;
+    parse_modules_manifest(text)
+}
+
+/// The module list of one folder, for a target which does not start its kernel
+/// from the folder and so needs neither `set.yml` nor `kernel.sys`.
+pub fn modules_of<F: KernelSetFiles + ?Sized>(
+    files: &mut F,
+    folder: Folder,
+) -> Result<ModuleManifest, SetError> {
+    read_modules_manifest(files, folder.as_str())
+}
+
+/// Reads a listed module into `output`, which has its listed size, and checks it.
+pub fn read_module<F: KernelSetFiles + ?Sized>(
+    files: &mut F,
+    folder: Folder,
+    entry: &ModuleInfo,
+    output: &mut [u8],
+) -> Result<(), SetError> {
+    let mut path_storage = [0u8; 128];
+    let path = file_path(folder.as_str(), entry.name(), &mut path_storage)
+        .ok_or(SetError::InvalidManifest)?;
+    if output.len() != entry.size as usize {
+        return Err(SetError::SizeMismatch);
+    }
+    match read_bounded(files, path, output) {
+        Ok(length) if length == output.len() => {}
+        Ok(_) | Err(SetError::BufferTooSmall) => return Err(SetError::SizeMismatch),
+        Err(error) => return Err(error),
+    }
+    let mut hash = Sha256::new();
+    hash.update(output);
+    if hash.finish() != entry.sha256 {
+        return Err(SetError::ChecksumMismatch);
+    }
+    Ok(())
+}
+
 fn load_folder_with<F: KernelSetFiles + ?Sized>(
     files: &mut F,
     folder: &str,
@@ -676,13 +724,7 @@ fn load_folder_with<F: KernelSetFiles + ?Sized>(
     let text = core::str::from_utf8(&set_bytes[..length]).map_err(|_| SetError::InvalidManifest)?;
     let manifest = parse_set_manifest(text)?;
 
-    let path =
-        file_path(folder, "modules.yml", &mut path_storage).ok_or(SetError::InvalidManifest)?;
-    let mut module_bytes = [0u8; MODULES_MANIFEST_CAPACITY];
-    let length = read_bounded(files, path, &mut module_bytes)?;
-    let text =
-        core::str::from_utf8(&module_bytes[..length]).map_err(|_| SetError::InvalidManifest)?;
-    let modules = parse_modules_manifest(text)?;
+    let modules = read_modules_manifest(files, folder)?;
     if manifest.version != modules.version {
         return Err(SetError::VersionMismatch);
     }
