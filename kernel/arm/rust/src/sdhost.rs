@@ -548,7 +548,7 @@ impl<T: RegisterIo> SdHost<T> {
         poll.write(SDHCFG, config | SDHCFG_DATA_IRPT_EN | SDHCFG_BUSY_IRPT_EN)?;
         poll.write(SDHBCT, SECTOR_SIZE as u32)?;
         poll.write(SDHBLC, blocks as u32)?;
-        poll.command(command, argument, SDCMD_READ_CMD)?;
+        poll.launch(command, argument, SDCMD_READ_CMD)?;
         poll.read_data_block(buffer)?;
         let status = poll.read(SDHSTS)?;
         if status & SDHSTS_ERROR_MASK != 0 {
@@ -1264,6 +1264,12 @@ impl<'a, T: RegisterIo> Poll<'a, T> {
     fn command(&mut self, number: u32, argument: u32, flags: u32) -> Result<(), SdHostError> {
         self.wait_command_idle()?;
         self.clear_errors()?;
+        self.launch(number, argument, flags)
+    }
+
+    /// [`command`](Self::command) for a controller which is already idle and
+    /// has no stale errors.
+    fn launch(&mut self, number: u32, argument: u32, flags: u32) -> Result<(), SdHostError> {
         if flags & SDCMD_BUSYWAIT != 0 {
             self.write(SDHSTS, SDHSTS_BUSY_IRPT)?;
         }
