@@ -586,6 +586,18 @@ fn push_range(
     Some(())
 }
 
+/// Whether the device tree's `compatible` names a board MantOS knows. They
+/// share the BCM2835; the Zero boards lack the USB hub and the wired network.
+#[cfg(any(target_arch = "arm", test))]
+fn supported_board(compatible: &[u8]) -> bool {
+    compatible.split(|b| *b == 0).any(|name| {
+        matches!(
+            name,
+            b"raspberrypi,model-b-plus" | b"raspberrypi,model-zero-w" | b"raspberrypi,model-zero"
+        )
+    })
+}
+
 #[cfg(target_arch = "arm")]
 fn tree_matches(tree: &[u8], image_end: u64) -> Option<mantos_core::boot::Initialization> {
     if image_end <= CHECKPOINT_START
@@ -649,9 +661,7 @@ fn tree_matches(tree: &[u8], image_end: u64) -> Option<mantos_core::boot::Initia
                 pos = pos.checked_add(len.checked_add(3)? & !3)?;
                 match (depth, branch, name) {
                     (1, _, b"compatible") => {
-                        board = value
-                            .split(|b| *b == 0)
-                            .any(|s| s == b"raspberrypi,model-b-plus");
+                        board = supported_board(value);
                     }
                     (1, _, b"#address-cells" | b"#size-cells")
                     | (2, b"reserved-memory" | b"soc", b"#address-cells" | b"#size-cells") => {
@@ -1014,4 +1024,17 @@ pub unsafe fn power_and_mac(
         return Err(Error::Transfer);
     }
     Ok(mac)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn knows_the_b_plus_and_zero_boards() {
+        for board in ["model-b-plus", "model-zero-w", "model-zero"] {
+            let compatible = [b"raspberrypi,", board.as_bytes(), b"\0brcm,bcm2835\0"].concat();
+            assert!(super::supported_board(&compatible), "{board}");
+        }
+        assert!(!super::supported_board(b"raspberrypi,model-zero-2-w\0brcm,bcm2837\0"));
+        assert!(!super::supported_board(b"brcm,bcm2835\0"));
+    }
 }
