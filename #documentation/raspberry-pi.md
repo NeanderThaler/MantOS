@@ -11,6 +11,14 @@ A USB stick with one FAT32 MBR partition appears at `/usb`; it is not below `/Ma
 
 There is no serial console. Tests use the ACT LED, packets and the SD log. Human-readable kernel text is retained in memory and can be read with `msh`'s `log` or `log -f` command, and on an HDMI monitor. Build and emulate first. A board run needs the rules and the manual procedure below.
 
+## Modules from the SD card
+
+An image built with `python3 tools/build/arm_build.py --system --sd-modules NAME...` runs these [modules](modules.md) from `/MantOS/kernel/current` and `/MantOS/kernel/fallback` on partition p3 (FAT32). It is tried neither on the board nor in the emulator yet. Each folder needs a `modules.yml` with version, size and SHA-256 of each module, in the format of the PC's kernel sets; `set.yml` and `kernel.sys` are not needed, as the Pi starts its kernel elsewhere. A folder with a missing or damaged module is not used at all, so the other one serves.
+
+The card is read into memory once at boot, before programs start, and is not used again. No code which writes the card is compiled into this image, and the builder refuses the image if it finds some. Finding the card and reading it get 4 seconds; then the watchdog is refreshed once and the boot goes on, with or without the modules. The messages start with `sd:` in the `log`. Data is read at 10 MHz; the board has so far only used 400 kHz. The normal image has no SD card code.
+
+A board run needs the module files on p3. Putting them there writes to the card, which the rules below allow only after asking.
+
 ## HDMI kernel console
 
 The `mantos-system` image mirrors the shared 16 KiB kernel text log to HDMI: 120 columns and `height / 16` rows (at most 37) of the 8×16 Spleen font, light grey on black. Row 0 stays fixed and shows the MantOS version, available memory in MB and elapsed ticks; later rows wrap and scroll. The ST7789 status display continues to work independently. Other images do not enable HDMI. Firmware refusals are written to the log, and MantOS continues without an HDMI thread.

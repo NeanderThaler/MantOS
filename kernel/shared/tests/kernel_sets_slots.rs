@@ -5,7 +5,8 @@ use std::vec::Vec;
 
 use mantos_core::files::FileSystem;
 use mantos_core::kernel_sets::{
-    load_slot, load_slot_number, load_slot_number_with, OptionKernelSetFiles, SetError,
+    load_slot, load_slot_number, load_slot_number_with, modules_of, read_module, Folder,
+    OptionKernelSetFiles, SetError,
 };
 use mantos_core::kernel_state::FOLDERS;
 use mantos_core::sha256::Sha256;
@@ -210,4 +211,31 @@ fn damaged_kernel_and_module_checksums_are_rejected() {
         .get_mut(&MemoryFiles::path("a", "test-module"))
         .unwrap()[0] ^= 1;
     assert_eq!(load_slot(&mut files, "a"), Err(SetError::ChecksumMismatch));
+}
+
+#[test]
+fn modules_are_read_and_checked_without_a_kernel_beside_them() {
+    let mut files = MemoryFiles::new();
+    files.add_set("current", "v1", b"kernel", b"module");
+    files.files.remove(&MemoryFiles::path("current", "kernel.sys"));
+    files.files.remove(&MemoryFiles::path("current", "set.yml"));
+    let path = MemoryFiles::path("current", "test-module");
+    let read = |files: &mut MemoryFiles| {
+        let mut files = OptionKernelSetFiles(files);
+        let manifest = modules_of(&mut files, Folder::Current)?;
+        let mut output = [0; 6];
+        read_module(&mut files, Folder::Current, &manifest.entries()[0], &mut output)?;
+        Ok(output)
+    };
+    assert_eq!(read(&mut files), Ok(*b"module"));
+    for (content, error) in [
+        (&b"modulf"[..], SetError::ChecksumMismatch),
+        (b"modul", SetError::SizeMismatch),
+        (b"modules", SetError::SizeMismatch),
+    ] {
+        files.files.insert(path.clone(), content.to_vec());
+        assert_eq!(read(&mut files), Err(error));
+    }
+    files.files.remove(&path);
+    assert_eq!(read(&mut files), Err(SetError::NotFound));
 }
