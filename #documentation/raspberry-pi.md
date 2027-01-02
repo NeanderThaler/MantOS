@@ -15,7 +15,7 @@ There is no serial console. Tests use the ACT LED, packets and the SD log. Human
 
 An image built with `python3 tools/build/arm_build.py --system --sd-modules NAME...` runs these [modules](modules.md) from `/MantOS/kernel/current` and `/MantOS/kernel/fallback` on partition p3 (FAT32). It is tried neither on the board nor in the emulator yet. Each folder needs a `modules.yml` with version, size and SHA-256 of each module, in the format of the PC's kernel sets; `set.yml` and `kernel.sys` are not needed, as the Pi starts its kernel elsewhere. A folder with a missing or damaged module is not used at all, so the other one serves.
 
-The card is read into memory once at boot, before programs start, and is not used again. No code which writes the card is compiled into this image, and the builder refuses the image if it finds some. Finding the card and reading it get 4 seconds; then the watchdog is refreshed once and the boot goes on, with or without the modules. The messages start with `sd:` in the `log`. Data is read at 10 MHz; the board has so far only used 400 kHz. The normal image has no SD card code.
+The card is read into memory once at boot, before programs start, and is not used again. No code which writes the card is compiled into this image, and the builder refuses the image if it finds some. Finding the card and reading it get 4 seconds; then the watchdog is refreshed once and the boot goes on, with or without the modules. The messages start with `sd:` in the `log`. Data is read with 4 bits at 25 MHz, and runs of sectors with CMD18; on the first error it goes on with 1 bit at 10 MHz and CMD17, and the log says why. The [driver](../kernel/arm/rust/src/sdhost.rs) does this for every reader. The normal image has no SD card code.
 
 A board run needs the module files on p3. Putting them there writes to the card, which the rules below allow only after asking.
 
@@ -35,7 +35,7 @@ Measured on the board on 2027-01-02, with a core clock of 250 MHz. Both reads of
 | 25 MHz, 4 bit | CMD17 | 256 KiB | 0.7 MB/s |
 | 25 MHz, 4 bit | CMD18 | 256 KiB | 9.9 MB/s |
 
-The [module loader](#modules-from-the-sd-card) reads with CMD17 at 10 MHz. Reading with CMD18, 4 bits and 25 MHz was 21 times as fast. One card and one run; other cards can differ.
+Reading with CMD18, 4 bits and 25 MHz was 21 times as fast as CMD17 at 10 MHz, so the [module loader](#modules-from-the-sd-card) now uses the former. One card and one run; other cards can differ.
 
 ```sh
 board_build.sh WORKTREE --address dhcp --sd-speed   # then board_run.ps1 and board_check.py --sd-speed

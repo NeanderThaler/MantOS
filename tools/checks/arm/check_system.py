@@ -932,7 +932,11 @@ def check_sd_modules(qemu, image, tree, directory, programs, card_kind):
         make_module_card(card, programs, damaged=card_kind == "damaged")
         before = hashlib.sha256(card.read_bytes()).digest()
 
+    log = [""]
+
     def session(user):
+        if card_kind != "missing":
+            log[0] = user.command("log")
         if card_kind == "good":
             user.module_recovery(user.telnet, "/MantOS/kernel/current/test-module")
             return
@@ -953,10 +957,12 @@ def check_sd_modules(qemu, image, tree, directory, programs, card_kind):
         user.thread.join(300)
         assert not user.thread.is_alive(), "the session did not end"
         assert user.error is None, user.error
-        # Reading a card: reset, identification, selection and CMD17. Nothing else.
+        # Reading a card: reset, identification, selection, four data lines (55,
+        # 6) and reads with one (17) or many sectors (18, 12). Nothing else.
         commands = {int(number) for number in re.findall(r"CMD(\d+)", user.machine.trace.read_text())}
-        assert commands <= {0, 2, 3, 7, 8, 9, 17, 41, 55}, commands
-        assert card is None or 17 in commands, commands
+        assert commands <= {0, 2, 3, 6, 7, 8, 9, 12, 17, 18, 41, 55}, commands
+        assert card is None or {6, 12, 17, 18} <= commands, commands
+        assert card is None or "read slowly" not in log[0], log[0]
     finally:
         user.machine.process.kill()
         user.machine.process.wait()

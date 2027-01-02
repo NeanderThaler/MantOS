@@ -275,6 +275,32 @@ impl Report {
     }
 }
 
+/// The clock which the SD host divides. If the firmware does not tell, the
+/// highest which the Pi 1 uses, so that the card never gets a faster clock
+/// than intended.
+///
+/// # Safety
+/// Only at boot, while nothing else uses the mailbox.
+pub unsafe fn core_clock() -> u32 {
+    const CLOCK_RATE: u32 = 0x0003_0002;
+    const CORE: u32 = 4;
+    let rate = board::mailbox_bus()
+        .and_then(|bus| board::property(CLOCK_RATE, [CORE, 0], bus, 1_000_000).0.ok());
+    match rate {
+        Some([CORE, hz]) if (100_000_000..=600_000_000).contains(&hz) => {
+            let _ = core::fmt::Write::write_fmt(
+                &mut crate::console::Console,
+                format_args!("sd: core clock {hz} Hz\n"),
+            );
+            hz
+        }
+        _ => {
+            crate::console::write(b"sd: core clock unknown, taking 400 MHz\n");
+            400_000_000
+        }
+    }
+}
+
 /// # Safety
 /// Call once at boot, with the MMU and D-cache off as the firmware leaves them
 /// and no other user of the SD host. `image_end` is the linker's stack top.
