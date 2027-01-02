@@ -10,7 +10,7 @@ use core::marker::PhantomData;
 use crate::net::stack::{Config, Link, NetworkConfig, Stack};
 use crate::net_adapter_abi::*;
 use crate::runtime::Target;
-use crate::sched::{EVENT_NETWORK, EVENT_OTHER};
+use crate::sched::EVENT_OTHER;
 use crate::{modules, settings};
 
 /// A kernel that lets a module drive a network adapter.
@@ -46,6 +46,8 @@ pub struct Adapters {
     wired_settings: Option<NetworkConfig>,
     module: Option<ModuleAdapter>,
     module_settings: Option<NetworkConfig>,
+    /// The module was told about the frames which wait for it.
+    announced: bool,
     selected: Selection,
     synced_generation: u64,
     device_module: Option<DeviceModule>,
@@ -60,6 +62,7 @@ impl Adapters {
             wired_settings: None,
             module: None,
             module_settings: None,
+            announced: false,
             selected: Selection::None,
             synced_generation: 0,
             device_module: None,
@@ -212,7 +215,11 @@ pub fn sync_settings<T: AdapterTarget>(stack: &Stack, used: Used) {
 /// Passes queued frames to the adapter in use. `transmit` is the wired adapter;
 /// it returns `false` if it cannot take a frame now.
 pub fn send_queued<T: AdapterTarget>(stack: &mut Stack, mut transmit: impl FnMut(&[u8]) -> bool) {
-    match selected::<T>() {
+    let selection = selected::<T>();
+    if selection != Selection::Module {
+        state::<T, _>(|state| state.announced = false);
+    }
+    match selection {
         Selection::Wired => {
             // What the adapter cannot take now follows at the next tick.
             while stack.frame_to_send().is_some_and(&mut transmit) {
@@ -220,11 +227,14 @@ pub fn send_queued<T: AdapterTarget>(stack: &mut Stack, mut transmit: impl FnMut
             }
         }
         Selection::Module => {
-            // The module takes these frames through SYS_NET_ADAPTER.
-            if stack.frame_to_send().is_some() {
-                T::notify(EVENT_NETWORK);
+            // The module takes these frames through SYS_NET_ADAPTER. It is told
+            // once: telling it on every call would wake all waiting threads
+            // again and again for as long as it does not take them.
+            let queued = stack.frame_to_send().is_some();
+            if queued && !state::<T, _>(|state| state.announced) {
                 T::notify(EVENT_OTHER);
             }
+            state::<T, _>(|state| state.announced = queued);
         }
         Selection::None => {}
     }
@@ -333,6 +343,8 @@ fn set_module_link<T: AdapterTarget>(pid: u32, up: bool) -> Result<(), i64> {
     state::<T, _>(|state| match state.module.as_mut() {
         Some(adapter) if adapter.owner == pid => {
             adapter.link = if up { Link::Up } else { Link::Down };
+            // Frames may have waited while the link was down.
+            state.announced = false;
             Ok(())
         }
         _ => Err(NET_ADAPTER_NOT_YOURS),
@@ -395,7 +407,7 @@ fn deliver<T: AdapterTarget>(request: &NetAdapterRequest) -> Result<i64, i64> {
 
 /// Moves queued frames into the caller's buffer. A frame stays queued until it
 /// is copied completely.
-fn take_frames<T: Target>(stack: &mut Stack, buffer: u64, capacity: usize) -> Result<i64, i64> {
+fn take_frames<T: AdapterTarget>(stack: &mut Stack, buffer: u64, capacity: usize) -> Result<i64, i64> {
     let mut count = 0;
     let mut offset = 0usize;
     while count < NET_ADAPTER_MAX_FRAMES {
@@ -418,6 +430,10 @@ fn take_frames<T: Target>(stack: &mut Stack, buffer: u64, capacity: usize) -> Re
         stack.frame_sent();
         offset += used;
         count += 1;
+    }
+    // The module made room. Tell it again about the frames which are left.
+    if count != 0 {
+        state::<T, _>(|state| state.announced = false);
     }
     Ok(count as i64)
 }
@@ -481,7 +497,9 @@ mod tests {
     extern crate std;
 
     use super::*;
-    use crate::runtime::tests::{set_current_id, set_running, user_memory, Machine};
+    use crate::runtime::tests::{
+        notifications, set_current_id, set_running, user_memory, Machine,
+    };
     use std::boxed::Box;
     use std::vec;
     use std::vec::Vec;
@@ -758,5 +776,52 @@ mod tests {
             stack.frame_to_send(),
             frames.get(1).map(Vec::as_slice)
         );
+    }
+
+    /// What `send_queued` tells the threads about this stack.
+    fn announced_by(stack: &mut Stack) -> Vec<u32> {
+        notifications();
+        send_queued::<Machine>(stack, |_| panic!("the wired adapter is not in use"));
+        notifications()
+    }
+
+    #[test]
+    fn the_module_is_told_once_about_waiting_frames_and_again_after_it_takes_some() {
+        start::<Machine>(None);
+        assert_eq!(attach::<Machine>(OWNER, MAC), Ok(()));
+        assert_eq!(link(OWNER, NET_ADAPTER_UP), 0);
+        let mut stack = Box::new(Stack::new());
+        assert!(announced_by(&mut stack).is_empty());
+
+        let (mut stack, frames) = queued();
+        assert_eq!(announced_by(&mut stack), [EVENT_OTHER]);
+        // A module which does not take them wakes nobody again.
+        assert!(announced_by(&mut stack).is_empty());
+        assert!(announced_by(&mut stack).is_empty());
+
+        // A take which fails is not progress.
+        assert!(take_frames::<Machine>(&mut stack, u64::MAX, NET_ADAPTER_MAX_BATCH).is_err());
+        assert!(announced_by(&mut stack).is_empty());
+
+        // The buffer has room for one frame only; the others must not be forgotten.
+        set_running(None, &vec![0; 4096]);
+        let length = NET_ADAPTER_LENGTH_BYTES + frames[0].len();
+        assert_eq!(take_frames::<Machine>(&mut stack, 0, length), Ok(1));
+        assert!(frames.len() > 1, "frames are left");
+        assert_eq!(announced_by(&mut stack), [EVENT_OTHER]);
+
+        // Once the queue was empty, new frames are announced.
+        while stack.frame_to_send().is_some() {
+            stack.frame_sent();
+        }
+        assert!(announced_by(&mut stack).is_empty());
+        let (mut stack, _) = queued();
+        assert_eq!(announced_by(&mut stack), [EVENT_OTHER]);
+
+        // So are frames which waited for the link.
+        assert_eq!(link(OWNER, NET_ADAPTER_DOWN), 0);
+        assert_eq!(link(OWNER, NET_ADAPTER_UP), 0);
+        assert_eq!(announced_by(&mut stack), [EVENT_OTHER]);
+        process_ended::<Machine>(OWNER);
     }
 }
