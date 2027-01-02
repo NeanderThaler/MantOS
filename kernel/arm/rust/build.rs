@@ -63,11 +63,20 @@ fn main() {
             }
         }
     }
-    // The folder of the tablet's Wi-Fi firmware, which is not in the repository.
+    // The tablet's Wi-Fi: with the folder of its firmware, which is not in the
+    // repository, the image contains the files; else it may read them from the card.
     println!("cargo:rustc-check-cfg=cfg(wifi_firmware)");
+    println!("cargo:rustc-check-cfg=cfg(wifi_firmware_card)");
     println!("cargo:rerun-if-env-changed=MANTOS_WIFI_FIRMWARE");
-    if env::var_os("MANTOS_WIFI_FIRMWARE").is_some() {
+    println!("cargo:rerun-if-env-changed=MANTOS_WIFI_FROM_CARD");
+    let embedded = env::var_os("MANTOS_WIFI_FIRMWARE").is_some();
+    let card = env::var_os("MANTOS_WIFI_FROM_CARD").is_some();
+    assert!(!(embedded && card), "Wi-Fi firmware: in the image or from the card, not both");
+    if embedded || card {
         println!("cargo:rustc-cfg=wifi_firmware");
+    }
+    if card {
+        println!("cargo:rustc-cfg=wifi_firmware_card");
     }
     // The processor, for `src/cpu.rs`. The board is the feature `tab`.
     if env::var("TARGET").unwrap().starts_with("armv7") {

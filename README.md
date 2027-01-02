@@ -54,6 +54,8 @@ python3 tools/build.py pi        # builds/pi/system/, or --desktop, --selftest
 python3 tools/build.py tablet    # builds/tablet/, or --selftest, --probe
 ```
 
+Wi-Fi firmware is not part of the repository. [tools/build/proprietary](tools/build/proprietary/README.md) downloads it from its publishers into a local cache; `tablet --wifi` does that on its own.
+
 The programs are in their own repository, [MantOS-programs](https://github.com/NeanderThaler/MantOS-programs). Clone with both:
 
 ```sh

@@ -146,7 +146,8 @@ Verify readback before removing only known temporary files. Compare all seven bo
 
 The RTL8188CUS firmware probe is opt-in. For a local `--usb-diagnosis` build,
 set `MANTOS_RTL8188CUS_PROBE_FIRMWARE` to the absolute path of the separately
-supplied `rtl8192cufw_TMSC.bin` used by this adapter under Linux. Do not commit
+supplied `rtl8192cufw_TMSC.bin` used by this adapter under Linux
+([`fetch_proprietary.py pi`](../tools/build/proprietary/README.md) fetches it). Do not commit
 the blob or publish the trial image. Use the board checker with
 `--rtl8188cus-firmware` to require the firmware-ready marker, or
 `--rtl8188cus-receive` to collect the three-second passive receive result.
