@@ -114,7 +114,7 @@ The optional build-time autostart holds the network's name and the key derived f
 
 ### Firmware on the card
 
-**Not yet working on the tablet:** a first try stopped for lack of memory for the files, and the fix is untried. With `--wifi-from-card` instead of `--wifi <folder>`, the image does not contain the two files; `--env` and `--mac` work as above. Such an image is about 550 KiB smaller, so that `tools/trials/tablet/push.py` can send it ([issue #355](https://github.com/NeanderThaler/MantOS/issues/355)). MantOS reads the files from the [microSD card](#microsd-card) before it starts the chip:
+On 2027-01-02 an image pushed from memory read both files from the card and started the chip. With `--wifi-from-card` instead of `--wifi <folder>`, the image does not contain the two files; `--env` and `--mac` work as above. Such an image is about 550 KiB smaller, so that `tools/trials/tablet/push.py` can send it ([issue #355](https://github.com/NeanderThaler/MantOS/issues/355)). MantOS reads the files from the [microSD card](#microsd-card) before it starts the chip:
 
 | File on the card | Most bytes |
 | --- | --- |
