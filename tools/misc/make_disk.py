@@ -54,6 +54,16 @@ def build_inputs(root):
     subprocess.run(["make", *targets], cwd=root, check=True)
 
 
+def wifi_firmware():
+    """The files of the module wifi. They are not part of MantOS, so the owner names them."""
+    folder = os.environ.get("MANTOS_QCA_FIRMWARE")
+    if not folder:
+        print("MANTOS_QCA_FIRMWARE is not set: no Wi-Fi firmware is added to the disk")
+        return []
+    return [(Path(folder) / name, f"/MantOS/firmware/qca9377/{name}")
+            for name in ("firmware.bin", "board.bin")]
+
+
 def disk_inputs(root):
     manifest = load_manifest(root)
     programs = []
@@ -64,7 +74,7 @@ def disk_inputs(root):
         if len(matches) != 1:
             raise ValueError(f"expected one built executable for {item['name']}, found {len(matches)}")
         programs.append((matches[0], "/bin/" + item["output"]))
-    inputs = programs + list(manifest_files(root, manifest))
+    inputs = programs + list(manifest_files(root, manifest)) + wifi_firmware()
     for source, _ in inputs:
         if not source.is_file():
             raise ValueError(f"missing input: {source}")

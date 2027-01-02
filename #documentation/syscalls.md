@@ -2,7 +2,7 @@
 
 Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
 
-- **PC:** all calls work except the battery call 100 of the tablet, which returns `-1`, and the wireless calls 84–87 unless the kernel was [built with the firmware of the USB stick](qca9377-firmware.md). Audio call 136 provides the shared stream core, but there is no PC playback driver yet; valid operations return `AudioError::DeviceUnavailable` (`-6`) until a PC backend is registered. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
+- **PC:** all calls work except the battery call 100 of the tablet, which returns `-1`, and the wireless calls 84–87 unless the [module `wifi`](qca9377-firmware.md#the-module-pc) runs with its stick and firmware. Audio call 136 provides the shared stream core, but there is no PC playback driver yet; valid operations return `AudioError::DeviceUnavailable` (`-6`) until a PC backend is registered. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
 - **Raspberry Pi:** the wireless calls 84–87 and the battery call 100 of the tablet return `-1`. The display has no mouse cursor, palette images or screen modes, so calls 42, 56 and 57 return `0`. Audio call 136 provides the shared stream core, but there is no Pi playback driver yet; valid operations return `AudioError::DeviceUnavailable` (`-6`) until a Pi backend is registered. Calls 2 and 21 read the [queues of the USB keyboard and mouse](drivers.md), filled by the normal system image's shared USB thread. Without a terminal, call 2 returns keys only to the process that owns the display, matching the PC console rule; terminal-owned programs continue to use their terminal input. Files outside `/tmp` are part of the kernel image, so call 13 fails there; `/tmp` is writable memory and disappears at restart. The [drivers](../kernel/arm/rust/src/process.rs) of the Pi run in QEMU and [on the board](../kernel/arm/rust/README.md#mantos-with-the-status-display).
 
 ## Calling convention and table notation
@@ -334,7 +334,7 @@ Each process has one fixed table entry with a unique identifier and a small ring
 
 ## Wireless networks (Galaxy Tab and PC)
 
-These calls work in tablet images with the Broadcom Wi-Fi firmware and on the PC with the [QCA9377 driver and firmware](qca9377-firmware.md). The Pi returns `-1`; without the firmware or the stick, the PC reports `WIFI_STATE_UNAVAILABLE`. Only the PC module attaches a network adapter after joining; the built-in driver only scans and joins. Scan and connect are asynchronous: the calls queue work for the driver and never wait for firmware or a WPA handshake.
+These calls work in tablet images with the Broadcom Wi-Fi firmware and on the PC with the [module `wifi`](qca9377-firmware.md#the-module-pc). The Pi returns `-1`; without the module, the firmware or the stick, the PC reports `WIFI_STATE_UNAVAILABLE`. The PC module attaches a network adapter after joining. Scan and connect are asynchronous: the calls queue work for the driver and never wait for firmware or a WPA handshake.
 
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |
@@ -370,7 +370,7 @@ The SDK wrappers are `memory_map(length)`, `memory_unmap(address, length)`, and 
 | --- | --- | --- | --- |
 | 138 | `SYS_USB` | `request: in ptr` to `UsbRequest` | Versioned access of a [module](modules.md) to its USB device. `0`, a handle or a number of bytes, or a negative error. The Pi and the tablet answer `-9`. |
 | 139 | `SYS_NET_ADAPTER` | `request: in ptr` to `NetAdapterRequest` | Versioned copy-based access of one authorized module adapter. Returns `0` or a frame count, or a negative error. The Pi and the tablet answer `-9`. |
-| 140 | `SYS_WIFI_DRIVER` | `request: in ptr` to `WifiDriverRequest` | The [module of the Wi-Fi stick](qca9377-firmware.md#the-driver-as-a-module-pc) takes the commands of calls 84–87 and answers them. `0`, a command with its number, or a negative error: `-2` for every other program. The Pi and the tablet answer `-9`. |
+| 140 | `SYS_WIFI_DRIVER` | `request: in ptr` to `WifiDriverRequest` | The [module of the Wi-Fi stick](qca9377-firmware.md#the-module-pc) takes the commands of calls 84–87 and answers them. `0`, a command with its number, or a negative error: `-2` for every other program. The Pi and the tablet answer `-9`. |
 
 `UsbRequest` (40 bytes, alignment 8, in [usb_abi.rs](../abi/src/usb_abi.rs)) holds `version:u32` (1), `operation:u32`, `handle:u32`, `endpoint:u32`, `setup:[u8; 8]`, `buffer:u64` and `length:u64`. Only the process which the module manager runs for the module of [`devices.yml`](settings.md), or its replacement candidate, may call it; every operation is checked. The kernel owns all rings and DMA buffers and only copies between them and the caller's memory.
 

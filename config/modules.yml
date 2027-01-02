@@ -1,0 +1,3 @@
+# Programs which run as modules, from /MantOS/kernel
+modules:
+  - wifi

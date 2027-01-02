@@ -204,8 +204,10 @@ pub const BOARD_FILE_BYTES: usize = BOARD_DATA_BYTES;
 /// Room which [`pack`] needs at most for board data.
 pub const PACKED_BOARD_BYTES: usize = BOARD_DATA_BYTES + BOARD_DATA_BYTES / 64 + 4;
 
-/// Does what `pack.rs` does while the kernel is built: [`start`] takes the board
-/// data in this form. Returns the length, or `None` if `output` is too small.
+/// Leaves the runs of zeros out of the board data, which is mostly zeros:
+/// records of a count of literal bytes, a count of zeros, and the literal bytes.
+/// [`start`] takes the board data in this form. Returns the length, or `None` if
+/// `output` is too small.
 pub fn pack(data: &[u8], output: &mut [u8]) -> Option<usize> {
     let mut length = 0;
     let mut rest = data;
@@ -223,7 +225,7 @@ pub fn pack(data: &[u8], output: &mut [u8]) -> Option<usize> {
     Some(length)
 }
 
-/// Gives `write` the first `limit` bytes of data which `pack.rs` has packed, in
+/// Gives `write` the first `limit` bytes of data which [`pack`] has packed, in
 /// whole words, and returns how many there were.
 fn unpack<E>(
     mut packed: &[u8],
@@ -292,26 +294,19 @@ mod tests {
     use super::*;
     use std::vec::Vec;
 
-    mod build {
-        use super::std::vec::Vec;
-        include!(concat!(env!("CARGO_MANIFEST_DIR"), "/pack.rs"));
-    }
-
     #[test]
     fn packed_board_data_unpacks_to_itself() {
         let mut data = Vec::from([7u8, 0, 0, 9]);
         data.resize(1000, 0);
         data.extend((0..600).map(|number| number as u8));
         data.extend_from_slice(&[0; 5]);
-        let packed = build::pack(&data);
-        assert!(packed.len() < 640);
         let mut output = [0; 640];
         let length = pack(&data, &mut output).unwrap();
-        assert_eq!(output[..length], packed[..]);
-        assert_eq!(pack(&data, &mut output[..100]), None);
+        let packed = &output[..length];
+        assert_eq!(pack(&data, &mut [0; 100]), None);
         for limit in [data.len(), 1200, 4] {
             let mut unpacked = Vec::new();
-            let written = unpack(&packed, limit, |bytes| {
+            let written = unpack(packed, limit, |bytes| {
                 unpacked.extend_from_slice(bytes);
                 Ok::<(), ()>(())
             });

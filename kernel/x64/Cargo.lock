@@ -21,13 +21,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mantos-qca9377"
-version = "0.1.0"
-dependencies = [
- "mantos-core",
-]
-
-[[package]]
 name = "mantos-rtl8168"
 version = "0.1.0"
 dependencies = [
@@ -40,6 +33,5 @@ version = "0.1.0"
 dependencies = [
  "mantos-core",
  "mantos-e1000",
- "mantos-qca9377",
  "mantos-rtl8168",
 ]

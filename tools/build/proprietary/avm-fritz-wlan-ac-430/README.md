@@ -9,7 +9,7 @@ fills this folder ([how](../README.md)):
   `download.avm.de`, and the three `fwuAC430mu_*` files in it;
 - `firmware.bin` and `board.bin`, converted from these.
 
-Set `MANTOS_QCA_FIRMWARE` to this folder to build the PC kernel with the pair.
+Set `MANTOS_QCA_FIRMWARE` to this folder to put the pair on the PC disk image.
 Use a clean build after the pair changed.
 
 The URLs, sizes and hashes are in
