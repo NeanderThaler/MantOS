@@ -38,6 +38,13 @@ const EXTRA_END: u64 = 0x8000_0000;
 pub const MEMORY_START: usize = LAYOUT.ram_start + LAYOUT.reserved * SECTION;
 
 const SECTION: usize = 1 << 20;
+/// Memory for the files which are read from the card at boot and kept, which are
+/// larger than a block of the allocator. Only for the images which read a card.
+pub const FILE_BYTES: usize = if cfg!(any(feature = "sd-read", feature = "tab")) {
+    4 * SECTION
+} else {
+    0
+};
 /// Memory that devices read and write by themselves, so it is never cached. It
 /// follows the kernel's code and data, whose code must be in the first section.
 pub const DEVICE_MEMORY: usize = LAYOUT.ram_start + LAYOUT.kernel_sections * SECTION;
@@ -468,6 +475,41 @@ impl<P: Pages> PageTables for AddressSpace<'_, P> {
     }
 }
 
+/// Hands out parts of one range, for files which are kept.
+pub struct Arena {
+    next: usize,
+    end: usize,
+}
+
+impl Arena {
+    /// Parts start at multiples of this, like the range has to.
+    const ALIGNMENT: usize = 64;
+
+    pub const fn new(start: usize, length: usize) -> Self {
+        Self {
+            next: start,
+            end: start + length,
+        }
+    }
+
+    pub fn take(&mut self, length: usize) -> Option<usize> {
+        let size = length.checked_next_multiple_of(Self::ALIGNMENT)?;
+        if size > self.end - self.next {
+            return None;
+        }
+        let start = self.next;
+        self.next += size;
+        Some(start)
+    }
+
+    /// Takes back the part which was taken last. An earlier one stays taken.
+    pub fn give_back(&mut self, start: usize, length: usize) {
+        if start.checked_add(length.next_multiple_of(Self::ALIGNMENT)) == Some(self.next) {
+            self.next = start;
+        }
+    }
+}
+
 #[cfg(target_arch = "arm")]
 pub use hardware::*;
 
@@ -475,7 +517,7 @@ pub use hardware::*;
 mod hardware {
     use core::ptr::{addr_of, addr_of_mut};
 
-    use mantos_core::blocks::{order_for, BlockAccess, BlockAllocator};
+    use mantos_core::blocks::{order_for, usable_ranges, BlockAccess, BlockAllocator};
     use mantos_core::pages::MemoryRegion;
     use mantos_core::loader::{Layout, ProgramLoader};
     use mantos_core::program_memory::{self, Caller, ProgramMemory};
@@ -497,6 +539,7 @@ mod hardware {
     static mut NOTHING: Nothing = Nothing([0; 4096]);
     static mut KERNEL: Sections = Sections([0; SECTIONS]);
     static mut ACTIVE: usize = 0;
+    static mut FILE_MEMORY: Arena = Arena::new(0, 0);
 
     static mut MAP: Option<MemoryMap> = None;
     static mut ALLOCATOR: BlockAllocator = BlockAllocator::new();
@@ -665,6 +708,21 @@ mod hardware {
         interrupt_restore(status);
     }
 
+    /// Memory for a file which is kept, see [`FILE_BYTES`].
+    pub fn allocate_file(length: usize) -> Option<*mut u8> {
+        let status = interrupt_save();
+        let start = unsafe { (*addr_of_mut!(FILE_MEMORY)).take(length) };
+        interrupt_restore(status);
+        start.map(|start| start as *mut u8)
+    }
+
+    /// Takes back what [`allocate_file`] gave last.
+    pub fn free_file(block: *mut u8, length: usize) {
+        let status = interrupt_save();
+        unsafe { (*addr_of_mut!(FILE_MEMORY)).give_back(block as usize, length) };
+        interrupt_restore(status);
+    }
+
     /// Takes over all memory that the firmware leaves to the kernel, and turns on
     /// memory protection and the caches. Returns `false` if the memory map of the
     /// board does not fit its layout.
@@ -694,7 +752,17 @@ mod hardware {
         ACTIVE = kernel_space();
         cpu::enable_mmu(ACTIVE, addr_of!(NOTHING.0) as usize);
         forget_instructions();
-        allocator().take_over(regions(), &RESERVED, &mut Ram, |place| place as usize as *mut u64)
+        // Set the memory for files aside, so that the allocator never gets it.
+        let mut files = None;
+        usable_ranges(regions(), &RESERVED, &mut |start, stop| {
+            if files.is_none() && stop - start >= FILE_BYTES as u64 {
+                files = Some(start);
+            }
+        });
+        let (files, length) = files.map_or((0, 0), |start| (start, FILE_BYTES));
+        FILE_MEMORY = Arena::new(files as usize, length);
+        let reserved = [RESERVED[0], (files, files + length as u64)];
+        allocator().take_over(regions(), &reserved, &mut Ram, |place| place as usize as *mut u64)
     }
 
     /// Empties the instruction cache and the branch predictor.
@@ -781,6 +849,20 @@ mod tests {
     use std::boxed::Box;
     use std::collections::BTreeMap;
     use std::vec::Vec;
+
+    #[test]
+    fn files_get_parts_larger_than_a_block_and_only_the_last_returns() {
+        let mut arena = Arena::new(0x1000, 1024 * 1024);
+        assert_eq!(arena.take(460_000), Some(0x1000));
+        let second = arena.take(1).unwrap();
+        assert_eq!(second, 0x1000 + 460_032);
+        assert_eq!(arena.take(1024 * 1024), None);
+        assert_eq!(arena.take(usize::MAX), None);
+        arena.give_back(0x1000, 460_000);
+        assert_eq!(arena.take(64), Some(second + 64));
+        arena.give_back(second + 64, 64);
+        assert_eq!(arena.take(64), Some(second + 64));
+    }
 
     /// Pages from 16 MiB on, as many as the test allows.
     struct Fake {

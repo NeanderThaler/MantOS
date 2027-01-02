@@ -28,11 +28,9 @@ def sub(p, a, b):
     if b in t: return
     assert t.count(a) == 1, (p, a, t.count(a)); write(p, t.replace(a, b))
 sub("Makefile", f"cd $({up}_DIR) && cargo build --release\n", f"cd $({up}_DIR) && cargo build --release --locked\n")
-t = read("tools/build/arm_build.py"); m = re.search(r'for name in \((".*?")\):', t); names = sorted(set(re.findall(r'"(\w+)"', m.group(1))) | {name})
+# The Pi's images take the programs of this list to their card.
+t = read("tools/build/arm_build.py"); m = re.search(r"names = \[(.*?), \*extra\]", t); names = sorted(set(re.findall(r'"([\w-]+)"', m.group(1))) | {name})
 write("tools/build/arm_build.py", t.replace(m.group(1), ", ".join(f'"{n}"' for n in names)))
-t = read("kernel/arm/rust/src/system.rs"); lines = re.findall(r'            program!\("(\w+)"\),\n', t); allnames = sorted(set(lines) | {name})
-block = re.search(r'(?:            program!\("\w+"\),\n)+', t); assert block.group(0).count("\n") == len(lines)
-write("kernel/arm/rust/src/system.rs", t.replace(block.group(0), "".join(f'            program!("{n}"),\n' for n in allnames)))
 t = read("tools/run_tests.sh")
 if not re.search(rf"demo [^\n]*\b{name}\b[^\n]*mrustc; do", t):
     assert t.count(" mrustc; do") == 1; write("tools/run_tests.sh", t.replace(" mrustc; do", f" {name} mrustc; do"))

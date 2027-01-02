@@ -27,8 +27,8 @@ PI_AREAS = [
     (("ethernet", "network", "smsc"), PI_NETWORK),
     (("display", "hdmi", "spi", "st7789", "screen", "selftest"), PI_DISPLAY),
 ]
-# The programs in the normal image of the Pi (tools/build/arm_build.py), which
-# its emulated system check starts. The optional Wi-Fi HTTP trial adds fetch.
+# The programs of the normal image of the Pi (tools/build/arm_build.py), which
+# its emulated system check starts from the card. The optional Wi-Fi HTTP trial adds fetch.
 PI_PROGRAMS = {
     "console", "demo", "fileserver", "hello", "load", "messages", "msh", "nslookup", "parent",
     "passwd", "ping", "status", "telnetd", "testmodule", "top", "tunnel", "webserver", "worker",

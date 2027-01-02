@@ -39,7 +39,7 @@ def load_check_system():
 class StickTest(unittest.TestCase):
     def test_flushes_of_the_stick_image_are_ignored(self):
         machine = load_check_system().System(
-            "qemu", None, b"", Path("run"), storage=Path("stick.img"))
+            "qemu", None, b"", Path("run"), storage=Path("stick.img"), card=False)
         extra = machine.options["extra"]
         drive = extra[extra.index("-drive") + 1].split(",")
         self.assertIn("id=stick", drive)

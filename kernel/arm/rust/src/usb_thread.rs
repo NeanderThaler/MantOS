@@ -293,7 +293,7 @@ fn show_diagnosis() {
     if OVERLAY_SHOWN.swap(true, Ordering::Relaxed) {
         return;
     }
-    crate::usb_diagnosis::with_output(crate::screen::usb_diagnosis);
+    crate::usb_diagnosis::with_output(crate::screen::text);
 }
 
 #[cfg(not(feature = "serial-network"))]

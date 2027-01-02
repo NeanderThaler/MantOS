@@ -11,9 +11,7 @@ use core::ptr::addr_of_mut;
 use core::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
 use mantos_core::block::{BlockDevice, BlockError, Sector, SECTOR_SIZE};
-use mantos_core::files::{FileError, FileSystem};
-#[cfg(mantos_tab_disk_programs)]
-use mantos_core::read_only::ReadOnly;
+use mantos_core::files::{FileError, FileSystem, RamEntry, RamFileSystem};
 use mantos_core::log_file::{self, LogError, LogFile, LogOnly, Runs};
 use mantos_core::runtime::{self, Target};
 use mantos_core::sd_flash::{self, Authorization, CardIdentity, FlashError, ImageSource};
@@ -21,34 +19,27 @@ use mantos_core::sd_flash_abi::{SdFlashConfirmation, SdFlashReport};
 use mantos_core::volume::{self, Volume, VolumeInfo};
 
 use super::card_files::{self, CardFiles};
-#[cfg(mantos_tab_disk_programs)]
-use super::disk_programs::{self, ProgramError};
 use super::i2c::{self, BitBang};
 use super::kernel_store;
 use super::sdmmc::{self, SdCard};
 use super::wifi_files;
-#[cfg(not(mantos_tab_disk_programs))]
 use super::sdmmc::WritableSdCard;
 use super::{mct, Mmio};
-#[cfg(not(mantos_tab_disk_programs))]
+use crate::card_programs::{FileMemory, ProgramFiles, ProgramSet};
 use super::ram_console;
-#[cfg(not(mantos_tab_disk_programs))]
 use super::reload;
 use crate::console::Console;
 use crate::interrupts::{interrupt_restore, interrupt_save};
 use crate::platform;
-#[cfg(not(mantos_tab_disk_programs))]
 use crate::platform::window_address;
 use crate::process::Pi;
-#[cfg(not(mantos_tab_disk_programs))]
 use crate::process;
 
 const LOG_PATH: &str = "mantos/log.txt";
 const PROGRAM: &str = "/sd/mantos/bin/hello";
-#[cfg(mantos_tab_disk_programs)]
-const FALLBACK_PROGRAM: &str = "/sd/mantos/fallback/hello";
+/// For reading the programs of the system from the card.
+const PROGRAM_MICROS: u32 = 30_000_000;
 /// Sectors of the log written in one call of [`flush_log`] at most.
-#[cfg(not(mantos_tab_disk_programs))]
 const FLUSH_SECTORS: u32 = 64;
 /// Failed transfers which are reported.
 const REPORTS: u32 = 10;
@@ -82,17 +73,8 @@ fn feed_watchdog() {
 type Slot = SdCard<Mmio, fn() -> u32>;
 
 /// The card, which reports the transfers that fail and tries each read twice.
-#[cfg(not(mantos_tab_disk_programs))]
 struct Reported {
     card: WritableSdCard<Mmio, fn() -> u32>,
-    reports: u32,
-}
-
-/// The disposable disk-program fixture never gives up the card's read-only
-/// guarantee.
-#[cfg(mantos_tab_disk_programs)]
-struct Reported {
-    card: SdCard<Mmio, fn() -> u32>,
     reports: u32,
 }
 
@@ -106,10 +88,7 @@ impl Reported {
     }
 
     fn report(&mut self) {
-        #[cfg(not(mantos_tab_disk_programs))]
         let failure = self.card.card().failure();
-        #[cfg(mantos_tab_disk_programs)]
-        let failure = self.card.failure();
         if let Some(failure) = failure {
             if self.reports < REPORTS {
                 self.reports += 1;
@@ -180,18 +159,12 @@ impl BlockDevice for Reported {
         result
     }
 
-    #[cfg(not(mantos_tab_disk_programs))]
     fn write_sector_data(&mut self, lba: u64, buffer: &Sector) -> Result<(), BlockError> {
         let result = self.card.write_sector(lba, buffer);
         if result.is_err() {
             self.report();
         }
         result
-    }
-
-    #[cfg(mantos_tab_disk_programs)]
-    fn write_sector_data(&mut self, _: u64, _: &Sector) -> Result<(), BlockError> {
-        Err(BlockError::WriteUnsupported)
     }
 }
 
@@ -382,14 +355,8 @@ impl FileSystem for Files {
         self.change(|storage| storage.volume.set_length(path, length))
     }
 
-    #[cfg(not(mantos_tab_disk_programs))]
     fn is_file(&mut self, path: &str) -> bool {
         with(|storage| storage.volume.is_file(path)).unwrap_or(false)
-    }
-
-    #[cfg(mantos_tab_disk_programs)]
-    fn is_file(&mut self, path: &str) -> bool {
-        matches!(self.file_size_result(path), Ok(Some(_)))
     }
 
     fn is_directory(&mut self, path: &str) -> bool {
@@ -618,7 +585,6 @@ pub enum NotInstalled {
 /// Writes the kernel image in the first `length` bytes of `stage` to the card as
 /// the one to try, and reads it back into `stage`. Takes seconds, with
 /// interrupts off.
-#[cfg(not(mantos_tab_disk_programs))]
 pub fn install_kernel(stage: &mut [u8], length: usize) -> Result<(), NotInstalled> {
     let began = micros();
     let result = with(|storage| {
@@ -708,7 +674,6 @@ pub fn flash_image(
     result
 }
 
-#[cfg(not(mantos_tab_disk_programs))]
 /// Restores the previous kernel after validating its digest and tablet
 /// container. The state is changed only after both checks succeed.
 pub fn rollback_kernel(stage: &mut [u8]) -> Result<(), NotInstalled> {
@@ -730,15 +695,6 @@ pub fn rollback_kernel(stage: &mut [u8]) -> Result<(), NotInstalled> {
     result
 }
 
-#[cfg(mantos_tab_disk_programs)]
-pub fn install_kernel(_: &mut [u8], _: usize) -> Result<(), NotInstalled> {
-    Err(NotInstalled::NoFiles)
-}
-#[cfg(mantos_tab_disk_programs)]
-pub fn rollback_kernel(_: &mut [u8]) -> Result<(), NotInstalled> {
-    Err(NotInstalled::NoFiles)
-}
-
 /// Reads the kernel on the card which shall start into `stage`, or `None` if
 /// there is none that reads back as it was written.
 pub fn load_kernel(stage: &mut [u8]) -> Option<kernel_store::Chosen> {
@@ -758,7 +714,6 @@ pub fn load_kernel(stage: &mut [u8]) -> Option<kernel_store::Chosen> {
 }
 
 /// Keeps the kernel on the card which is on trial.
-#[cfg(not(mantos_tab_disk_programs))]
 pub fn confirm_kernel() -> bool {
     let confirmed = with(|storage| {
         let files = storage.kernel.as_ref()?;
@@ -774,24 +729,6 @@ pub fn confirm_kernel() -> bool {
     confirmed
 }
 
-#[cfg(mantos_tab_disk_programs)]
-pub fn confirm_kernel() -> bool {
-    false
-}
-
-/// Mounts the disposable fixture with writes disabled at both mount and block
-/// layers. The public mount traversal is the tablet-side equivalent of
-/// `process::mount_card`, without changing the normal Pi mount policy.
-#[cfg(mantos_tab_disk_programs)]
-fn mount_read_only(files: &'static mut dyn FileSystem) {
-    use mantos_core::runtime::Target;
-
-    let mounted = <Pi as Target>::files(|root| {
-        root.inner_mut().inner.mount_with_policy(files, 0, false);
-    });
-    assert!(mounted.is_some());
-}
-
 /// Reads the card and mounts it at `/sd`. Says what it found.
 /// `use_prepared_files` also opens the card's log and kernel slot files.
 ///
@@ -803,13 +740,10 @@ pub unsafe fn start(use_prepared_files: bool) {
         return;
     };
     describe(&card);
-    #[cfg(not(mantos_tab_disk_programs))]
     let mut card = Reported {
         card: card.allow_writes(),
         reports: 0,
     };
-    #[cfg(mantos_tab_disk_programs)]
-    let mut card = Reported { card, reports: 0 };
     feed_watchdog();
     let Some(info) = find_volume(&mut card) else {
         return;
@@ -830,45 +764,64 @@ pub unsafe fn start(use_prepared_files: bool) {
     show_directory(&mut volume, "");
     show_directory(&mut volume, "mantos");
     show_directory(&mut volume, "mantos/bin");
-    #[cfg(not(mantos_tab_disk_programs))]
     let log = if use_prepared_files {
         open_log(&mut volume)
     } else {
         None
     };
-    #[cfg(not(mantos_tab_disk_programs))]
     let kernel = if use_prepared_files {
         // SAFETY: The caller calls this function once, before the first thread.
         unsafe { open_kernel_files(&mut volume) }
     } else {
         None
     };
-    #[cfg(mantos_tab_disk_programs)]
-    let _ = use_prepared_files;
-    #[cfg(mantos_tab_disk_programs)]
-    let log = None;
-    #[cfg(mantos_tab_disk_programs)]
-    let kernel = None;
     say!(
         "Card: ready after {} ms",
         micros().wrapping_sub(began) / 1000
     );
-    #[cfg(not(mantos_tab_disk_programs))]
     static mut FILES: Files = Files;
-    #[cfg(mantos_tab_disk_programs)]
-    static mut FILES: ReadOnly<Files> = ReadOnly(Files);
     // SAFETY: Called once, before the first thread.
     unsafe {
         *addr_of_mut!(STORAGE) = Some(Storage { volume, log, kernel });
-        #[cfg(not(mantos_tab_disk_programs))]
         process::mount_card(&mut *addr_of_mut!(FILES));
-        #[cfg(mantos_tab_disk_programs)]
-        mount_read_only(&mut *addr_of_mut!(FILES));
     }
 }
 
+/// Reads the programs of `set` from the card into `/bin`, beside the files of
+/// `image`. Returns whether all of them are there.
+///
+/// # Safety
+/// Call once, before the first program starts, after [`start`].
+pub unsafe fn load_programs(set: &ProgramSet, image: &'static [RamEntry<'static>]) -> bool {
+    static mut PROGRAMS: ProgramFiles = ProgramFiles::new();
+    if with(|_| ()).is_none() {
+        say!("Card: none, so no programs");
+        return false;
+    }
+    let began = micros();
+    // SAFETY: Only this one call uses the table.
+    let loaded = unsafe { &mut *addr_of_mut!(PROGRAMS) }.load(
+        set,
+        &mut Files,
+        &mut FileMemory,
+        image,
+        &mut feed_watchdog,
+        &mut || micros().wrapping_sub(began) >= PROGRAM_MICROS,
+        &mut Console,
+    );
+    let Some(loaded) = loaded else {
+        return false;
+    };
+    // SAFETY: Called before the first program.
+    unsafe { process::mount(RamFileSystem::new(loaded.root)) };
+    say!(
+        "Card: programs read after {} ms",
+        micros().wrapping_sub(began) / 1000
+    );
+    loaded.complete
+}
+
 /// Starts `/sd/mantos/bin/hello`, if the card has it.
-#[cfg(not(mantos_tab_disk_programs))]
 pub fn start_program() {
     if !with(|storage| storage.volume.is_file("mantos/bin/hello")).unwrap_or(false) {
         say!("Card: no program {PROGRAM}");
@@ -888,49 +841,8 @@ pub fn start_program() {
     }
 }
 
-#[cfg(mantos_tab_disk_programs)]
-fn start_disk_program(path: &str) -> Result<u32, ProgramError> {
-    runtime::start_detailed::<Pi>(path, &[]).map_err(ProgramError::from_start)
-}
-
-/// Starts the current disk image, or its separate fallback after a missing or
-/// malformed current image. I/O and allocation failures are reported without
-/// hiding the reason by trying another image.
-#[cfg(mantos_tab_disk_programs)]
-pub fn start_program() {
-    let began = micros();
-    match disk_programs::start_with_fallback(
-        || start_disk_program(PROGRAM),
-        || start_disk_program(FALLBACK_PROGRAM),
-    ) {
-        Ok(started) => {
-            let path = if started.fallback_reason.is_some() {
-                FALLBACK_PROGRAM
-            } else {
-                PROGRAM
-            };
-            if let Some(reason) = started.fallback_reason {
-                say!("Card: {PROGRAM} could not be used ({reason:?}); using {FALLBACK_PROGRAM}");
-            }
-            say!(
-                "Card: started {path} as process {}, loaded in {} ms",
-                started.id,
-                micros().wrapping_sub(began) / 1000
-            );
-        }
-        Err(disk_programs::StartError::Current(error)) => {
-            say!("Card: {PROGRAM} did not start: {error:?}; no fallback");
-        }
-        Err(disk_programs::StartError::Fallback { reason, error }) => {
-            say!("Card: {PROGRAM} could not be used ({reason:?})");
-            say!("Card: {FALLBACK_PROGRAM} did not start: {error:?}");
-        }
-    }
-}
-
 /// Writes new text of the kernel log into the log file on the card, a limited
 /// amount of it unless `all`.
-#[cfg(not(mantos_tab_disk_programs))]
 pub fn flush_log(all: bool) {
     let limit = if all { u32::MAX } else { FLUSH_SECTORS };
     for _ in 0..limit {
@@ -957,6 +869,3 @@ pub fn flush_log(all: bool) {
         feed_watchdog();
     }
 }
-
-#[cfg(mantos_tab_disk_programs)]
-pub fn flush_log(_: bool) {}

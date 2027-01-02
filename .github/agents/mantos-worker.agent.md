@@ -54,7 +54,7 @@ Read the files that the task names, and how a similar thing was done before (`gi
 
 ## A new program or system call
 
-A program appears in many places: `Makefile` (variables, target with `--locked`, `copystuff`, `clean`), `tools/run_tests.sh`, `tools/build/arm_build.py`, `kernel/arm/rust/src/system.rs`, a page in `#documentation/programs`, its index and the list in `#documentation/viewer/docs_service.py`. A system call: `kernel/shared/src/syscall.rs`, the SDK, `#documentation/syscalls.md` and `SYSCALL_COUNT` in `tools/checks/pc/check_syscall_abi.py`. Take only the numbers that the task gives you.
+A program appears in many places: `Makefile` (variables, target with `--locked`, `copystuff`, `clean`), `tools/run_tests.sh`, `tools/build/arm_build.py` (`program_names`, which also fills the card of the Pi and the tablet), a page in `#documentation/programs`, its index and the list in `#documentation/viewer/docs_service.py`. A system call: `kernel/shared/src/syscall.rs`, the SDK, `#documentation/syscalls.md` and `SYSCALL_COUNT` in `tools/checks/pc/check_syscall_abi.py`. Take only the numbers that the task gives you.
 
 ## Report
 

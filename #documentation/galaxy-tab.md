@@ -198,22 +198,19 @@ This runs `kernel install FILE`, which writes the image and reads it back. The s
 
 MantOS reads the card in the slot and shows its files in `/sd`, where programs can also start (`/sd/mantos/bin/hello`). It takes FAT32, FAT16 or exFAT behind an MBR, a GPT or no partition table, and names any other file system without touching it. FAT32 files can be created, changed, renamed and deleted normally, including the FAT and directory updates needed for those operations. FAT16 and exFAT remain read-only because their drivers currently implement reads only. Raw sector writes are a separate, guarded operation: they remain limited to the prepared log file `mantos/log.txt` and prepared kernel files in `mantos/kernel` (see below), and those mappings are refreshed after filesystem changes. The log writer still accepts only a file which starts with zeros or its own `MANTOS LOG` line.
 
-### Disposable disk-program build
+### Programs of the system
 
-`python3 tools/build/tablet_build.py --system --disk-programs --out NEW_DIRECTORY`
-builds `tab-system-disk-programs.img` and a new `tab-disk-programs.img` FAT32
-fixture. The fixture contains the known-good `hello` ELF at
-`/mantos/bin/hello` and a separate copy at `/mantos/fallback/hello`. Rebuilding
-replaces only a fixture protected by its `.tab-disk-programs.img.fixture`
-sidecar; an unrelated existing image or marker is refused.
+The tablet image holds no programs. At boot it reads those of `/bin` from `MantOS/programs/<set-id>/` on the microSD card and checks each against the size and SHA-256 built into the kernel ([card_programs.rs](../kernel/arm/rust/src/card_programs.rs)). The build writes the folder to `card/` beside the image (`target/tab/card`, `builds/tablet/card`). Copy it before the first start of a new image, with LineageOS as below or with the file server of the running MantOS into `/sd`:
 
-Only this variant omits the embedded `/bin/hello` and mounts the fixture through
-read-only block and filesystem policies. It starts the current image, then the
-fallback after a missing or malformed current image, and reports the reason.
-I/O and allocation failures do not trigger a fallback. Log writing, kernel
-installation, kernel confirmation, and card-kernel reload are disabled for this
-fixture. The default `--system` build retains its normal writable SD policy,
-log/kernel handling, and embedded `/bin/hello` recovery path.
+```powershell
+adb root
+adb shell mkdir -p /mnt/media_rw/XXXX-XXXX/MantOS
+adb push target\tab\card\MantOS\programs /mnt/media_rw/XXXX-XXXX/MantOS/
+```
+
+Each build with other programs has its own folder, so the installed kernel keeps its programs while a new one is tried. A missing or damaged file leaves out only that program; **no rescue set is built in**. A new kernel of which programs are missing is not confirmed, and one without network or with missing programs returns after 3 minutes (a build with Wi-Fi). The internal runtime trial (`--emmc-runtime-trial-sm-t805`) leaves the card alone and therefore runs without programs.
+
+### Other files
 
 Prepare the card from LineageOS with the programs of a tablet build. LineageOS mounts the card only after the screen is unlocked once after a restart. `XXXX-XXXX` is the card's folder, as `adb shell ls /mnt/media_rw` shows it:
 

@@ -12,11 +12,13 @@
 #![no_main]
 
 use core::fmt::Write;
+use core::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
 use mantos_core::files::{RamEntry, RamFileSystem};
 use mantos_core::runtime;
 
 use mantos_arm_smoke::{
+    card_programs::{ProgramSet, MAX_PROGRAMS},
     console::{self, Console},
     interrupts::{self, interrupt_save, TICKS_PER_SECOND},
     memory, native_card, network, platform,
@@ -53,18 +55,19 @@ enum Stage {
     EmmcRead = 5,
 }
 
-macro_rules! program {
+/// The programs of `/bin`, which are on the card.
+static PROGRAMS: ProgramSet = include!(concat!(env!("MANTOS_PROGRAMS"), "/program_set.rs"));
+const _: () = assert!(PROGRAMS.programs.len() <= MAX_PROGRAMS);
+/// Whether all of them were read. A new kernel without them has no shell and no
+/// web server, so it is not kept.
+static COMPLETE: AtomicBool = AtomicBool::new(false);
+
+macro_rules! setting {
     ($name:literal) => {
         RamEntry::file(
             $name,
             include_bytes!(concat!(env!("MANTOS_PROGRAMS"), "/", $name)),
         )
-    };
-}
-
-macro_rules! setting {
-    ($name:literal) => {
-        program!($name)
     };
 }
 
@@ -82,39 +85,7 @@ macro_rules! wallpaper {
     };
 }
 
-static FILES: [RamEntry; 5] = [
-    RamEntry::directory(
-        "bin",
-        &[
-            RamEntry::file(
-                "calc",
-                include_bytes!(concat!(env!("MANTOS_PROGRAMS"), "/calculator")),
-            ),
-            program!("console"),
-            program!("demo"),
-            program!("desktop"),
-            program!("fileserver"),
-            #[cfg(not(mantos_tab_disk_programs))]
-            program!("hello"),
-            program!("load"),
-            program!("messages"),
-            program!("msh"),
-            program!("notepad"),
-            program!("explorer"),
-            program!("taskmanager"),
-            program!("control-panel"),
-            program!("nslookup"),
-            program!("parent"),
-            program!("passwd"),
-            program!("ping"),
-            program!("status"),
-            program!("telnetd"),
-            program!("top"),
-            program!("webserver"),
-            program!("worker"),
-            program!("wifi"),
-        ],
-    ),
+static FILES: [RamEntry; 4] = [
     RamEntry::directory(
         "wallpapers",
         &[wallpaper!("2560x1600")],
@@ -134,20 +105,11 @@ static FILES: [RamEntry; 5] = [
 ];
 
 /// Programs that come and go: the second at which they start, and how.
-#[cfg(not(mantos_tab_disk_programs))]
 const SCHEDULE: [(u64, &str, &[&str]); 4] = [
     (3, "/bin/hello", &[]),
     (8, "/bin/load", &["35", "20"]),
     (15, "/bin/parent", &[]),
     (30, "/bin/hello", &[]),
-];
-
-/// The disk-program fixture is started by `storage::start_program`; do not
-/// schedule the embedded recovery path in this variant.
-#[cfg(mantos_tab_disk_programs)]
-const SCHEDULE: [(u64, &str, &[&str]); 2] = [
-    (8, "/bin/load", &["35", "20"]),
-    (15, "/bin/parent", &[]),
 ];
 
 fn ticks() -> u64 {
@@ -434,7 +396,6 @@ const NETWORK_TICKS: u64 = 180 * SECOND;
 ///
 /// # Safety
 /// Call once, after the card was mounted and before the first thread and USB.
-#[cfg(not(mantos_tab_disk_programs))]
 unsafe fn start_from_card() {
     use mantos_arm_smoke::tab::reload::{self, Source};
 
@@ -467,18 +428,20 @@ unsafe fn start_from_card() {
 }
 
 /// Keeps a new kernel from the card, which has shown that it works.
-#[cfg(not(mantos_tab_disk_programs))]
 fn confirm_card_kernel() {
     use mantos_arm_smoke::tab::reload::{self, Source};
 
-    if reload::is_trial() && reload::source() == Source::CardTrial && storage::confirm_kernel() {
+    if !reload::is_trial() || reload::source() != Source::CardTrial {
+        return;
+    }
+    if !COMPLETE.load(SeqCst) {
+        let _ = writeln!(Console, "Kernel: not kept, as programs of it are missing on the card");
+        return;
+    }
+    if storage::confirm_kernel() {
         reload::set_source(Source::Card);
     }
 }
-
-/// Disk-program builds never confirm a trial kernel from the read-only fixture.
-#[cfg(mantos_tab_disk_programs)]
-fn confirm_card_kernel() {}
 
 /// Warns of a low battery, and switches off before it is empty.
 fn guard_battery(guard: &mut Guard, ui: &mut ui::Ui, now: u64) {
@@ -523,7 +486,12 @@ fn run() -> Result<(), Stage> {
         // `tools/trials/tablet/push.py` looks for this line to tell this kernel from the installed one.
         let _ = writeln!(Console, "Kernel: started by reload");
     }
-    let status = runtime::start::<Pi>("/bin/status", &[]).map_err(|_| Stage::Status)?;
+    // Without its file on the card the system runs on, without status.
+    let status = match runtime::start::<Pi>("/bin/status", &[]) {
+        Ok(id) => Some(id),
+        Err(_) if !COMPLETE.load(SeqCst) => None,
+        Err(_) => return Err(Stage::Status),
+    };
     #[cfg(feature = "emmc-runtime-trial-payload")]
     let _ = writeln!(Console, "INTERNAL RUNTIME TRIAL: status spawned");
     #[cfg(wifi_firmware)]
@@ -553,8 +521,10 @@ fn run() -> Result<(), Stage> {
                 let _ = writeln!(Console, "INTERNAL RUNTIME TRIAL: first UI frame");
             }
         }
-        if !runtime::is_running::<Pi>(status) || now - answered > ANSWER_TICKS {
-            return Err(Stage::Status);
+        if let Some(status) = status {
+            if !runtime::is_running::<Pi>(status) || now - answered > ANSWER_TICKS {
+                return Err(Stage::Status);
+            }
         }
         #[cfg(feature = "emmc-runtime-trial-payload")]
         let expired = mantos_arm_smoke::tab::emmc::bootstrap::runtime_trial_expired(now, SECOND);
@@ -581,12 +551,13 @@ fn run() -> Result<(), Stage> {
                 confirm_card_kernel();
             }
         }
-        // A new kernel without network could not be replaced from the PC. One
-        // which has had an address works, even if the Wi-Fi drops later, and a
-        // confirmed one from the card may run where there is no network.
+        // A new kernel without network or programs could not be replaced from
+        // the PC. One which has had an address works, even if the Wi-Fi drops
+        // later, and a confirmed one from the card may run where there is no
+        // network.
         #[cfg(wifi_firmware)]
         if !cfg!(feature = "emmc-default-runtime")
-            && !reached
+            && (!reached || !COMPLETE.load(SeqCst))
             && now >= NETWORK_TICKS
             && mantos_arm_smoke::tab::reload::is_trial()
             && mantos_arm_smoke::tab::reload::source() != mantos_arm_smoke::tab::reload::Source::Card
@@ -756,10 +727,11 @@ pub extern "C" fn mantos_arm_entry(atags: usize) -> ! {
         if !cfg!(feature = "emmc-runtime-trial-payload") {
             storage::start(!cfg!(feature = "emmc-default-runtime"));
         }
-        #[cfg(not(mantos_tab_disk_programs))]
         if !cfg!(any(feature = "emmc-default-runtime", feature = "emmc-runtime-trial-payload")) {
             start_from_card();
         }
+        // After a newer kernel had its chance to start: it has its own programs.
+        COMPLETE.store(storage::load_programs(&PROGRAMS, &FILES), SeqCst);
         ui::power_on();
         // A thread that does not start would only be missed much later.
         let spawn = |thread: extern "C" fn()| {
