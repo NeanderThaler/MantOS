@@ -46,10 +46,10 @@ pub(super) const SRC_MASK_FSYS: usize = 0x1_0340;
 pub(super) const DIV_FSYS1: usize = 0x1_054c;
 pub(super) const GATE_TOP_SCLK_FSYS: usize = 0x1_0840;
 pub(super) const GATE_IP_FSYS: usize = 0x1_0944;
-const MPLL_CON0: usize = 0x1_0180;
-const SRC_TOP6: usize = 0x1_0218;
+pub(super) const MPLL_CON0: usize = 0x1_0180;
+pub(super) const SRC_TOP6: usize = 0x1_0218;
 /// The MPLL is switched on and locked.
-const PLL_RUNNING: u32 = 1 << 31 | 1 << 29;
+pub(super) const PLL_RUNNING: u32 = 1 << 31 | 1 << 29;
 /// The clock source of MMC controllers in `SRC_FSYS` which is the MPLL.
 const SOURCE_MPLL: u32 = 3;
 
@@ -89,7 +89,7 @@ const CTRL_FIFO_RESET: u32 = 1 << 1;
 /// Divides the 24 MHz by two and drives the card's lines 180 degrees late.
 const CLKSEL_HALF: u32 = 0x0102_0000;
 /// The clock which the card clock divider gets.
-const INPUT_HZ: u32 = 12_000_000;
+pub(super) const INPUT_HZ: u32 = 12_000_000;
 
 const CMD_RESPONSE: u32 = 1 << 6;
 const CMD_LONG: u32 = 1 << 7;
@@ -370,6 +370,14 @@ impl<R: Registers, C: FnMut() -> u32> DwMmc<R, C> {
         self.cmu.sync();
         self.delay(10);
         self.input_hz = (pll_hz / u64::from(2 * divider)) as u32;
+        self.set_clock(hertz)
+    }
+
+    /// Goes back to the crystal after [`set_fast_clock`](Self::set_fast_clock)
+    /// and sets the card clock to at most `hertz`.
+    pub fn set_crystal_clock(&mut self, hertz: u32) -> Result<u32, MmcError> {
+        self.update_clock(CLKENA, 0)?;
+        self.start_clocks();
         self.set_clock(hertz)
     }
 

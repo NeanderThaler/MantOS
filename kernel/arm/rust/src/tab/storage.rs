@@ -180,6 +180,15 @@ impl BlockDevice for Reported {
         result
     }
 
+    fn read_sectors(&mut self, lba: u64, buffer: &mut [u8]) -> Result<(), BlockError> {
+        let mut result = self.card.read_sectors(lba, buffer);
+        if result.is_err() {
+            self.report();
+            result = self.card.read_sectors(lba, buffer);
+        }
+        result
+    }
+
     #[cfg(not(mantos_tab_disk_programs))]
     fn write_sector_data(&mut self, lba: u64, buffer: &Sector) -> Result<(), BlockError> {
         let result = self.card.write_sector(lba, buffer);

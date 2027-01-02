@@ -10,7 +10,7 @@
 //! clears the text of the run before and accepts only a file which starts with
 //! zeros or [`MAGIC`].
 
-use crate::block::{BlockDevice, BlockError, Sector, SECTOR_SIZE};
+use crate::block::{validate_sectors, BlockDevice, BlockError, Sector, SECTOR_SIZE};
 use crate::volume::{Volume, VolumeError};
 
 /// The first bytes of a log file that MantOS has written.
@@ -166,6 +166,14 @@ impl<B: BlockDevice> BlockDevice for FlashGuard<'_, B> {
         self.device.read_sector(lba, buffer)
     }
 
+    fn read_sectors(&mut self, lba: u64, buffer: &mut [u8]) -> Result<(), BlockError> {
+        let count = validate_sectors(lba, self.sector_count(), buffer.len())?;
+        if count == 0 {
+            return Err(BlockError::InvalidBufferLength);
+        }
+        self.device.read_sectors(lba, buffer)
+    }
+
     fn write_sector_data(&mut self, lba: u64, buffer: &Sector) -> Result<(), BlockError> {
         self.device.device.write_sector(lba, buffer)
     }
@@ -186,6 +194,14 @@ impl<B: BlockDevice> BlockDevice for LogOnly<B> {
 
     fn read_sector_data(&mut self, lba: u64, buffer: &mut Sector) -> Result<(), BlockError> {
         self.device.read_sector(lba, buffer)
+    }
+
+    fn read_sectors(&mut self, lba: u64, buffer: &mut [u8]) -> Result<(), BlockError> {
+        let count = validate_sectors(lba, self.sector_count(), buffer.len())?;
+        if count == 0 {
+            return Err(BlockError::InvalidBufferLength);
+        }
+        self.device.read_sectors(lba, buffer)
     }
 
     fn write_sector_data(&mut self, lba: u64, buffer: &Sector) -> Result<(), BlockError> {
@@ -300,5 +316,130 @@ impl LogFile {
         card.write_sector(lba, &sector).map_err(LogError::Device)?;
         self.written = length.min(start + SECTOR_SIZE);
         Ok(self.written < length)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use std::vec::Vec;
+
+    use super::*;
+
+    struct Mock {
+        sectors: Vec<Sector>,
+        calls: Vec<(u64, usize)>,
+        single_reads: usize,
+    }
+
+    impl Mock {
+        fn new(count: usize) -> Self {
+            let mut sectors = std::vec![[0; SECTOR_SIZE]; count];
+            for (lba, sector) in sectors.iter_mut().enumerate() {
+                for byte in sector.iter_mut() {
+                    *byte = lba as u8;
+                }
+            }
+            Self {
+                sectors,
+                calls: Vec::new(),
+                single_reads: 0,
+            }
+        }
+    }
+
+    impl BlockDevice for Mock {
+        fn sector_count(&self) -> u64 {
+            self.sectors.len() as u64
+        }
+
+        fn read_sector_data(&mut self, lba: u64, buffer: &mut Sector) -> Result<(), BlockError> {
+            self.single_reads += 1;
+            *buffer = self.sectors[lba as usize];
+            Ok(())
+        }
+
+        fn read_sectors(&mut self, lba: u64, buffer: &mut [u8]) -> Result<(), BlockError> {
+            self.calls.push((lba, buffer.len()));
+            let count = validate_sectors(lba, self.sector_count(), buffer.len())?;
+            for index in 0..count {
+                let offset = index * SECTOR_SIZE;
+                buffer[offset..offset + SECTOR_SIZE]
+                    .copy_from_slice(&self.sectors[lba as usize + index]);
+            }
+            Ok(())
+        }
+    }
+
+    fn expected_bytes(mock: &Mock, first: usize, count: usize) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(count * SECTOR_SIZE);
+        for sector in &mock.sectors[first..first + count] {
+            bytes.extend_from_slice(sector);
+        }
+        bytes
+    }
+
+    #[test]
+    fn log_only_forwards_only_valid_runs() {
+        let mock = Mock::new(8);
+        let expected = expected_bytes(&mock, 2, 2);
+        let mut card = LogOnly::new(mock);
+        let mut buffer = [0; 2 * SECTOR_SIZE];
+
+        assert_eq!(card.read_sectors(2, &mut buffer), Ok(()));
+        assert_eq!(&buffer[..], &expected[..]);
+        assert_eq!(card.device.calls.len(), 1);
+        assert_eq!(card.device.calls[0], (2, 2 * SECTOR_SIZE));
+
+        let mut invalid = [0; 2 * SECTOR_SIZE];
+        assert_eq!(
+            card.read_sectors(7, &mut invalid),
+            Err(BlockError::OutOfBounds)
+        );
+        assert_eq!(
+            card.read_sectors(2, &mut [0; 1]),
+            Err(BlockError::InvalidBufferLength)
+        );
+        assert_eq!(
+            card.read_sectors(2, &mut []),
+            Err(BlockError::InvalidBufferLength)
+        );
+        assert_eq!(card.device.calls.len(), 1);
+        assert_eq!(card.device.single_reads, 0);
+    }
+
+    #[test]
+    fn flash_guard_forwards_only_valid_runs() {
+        let mock = Mock::new(8);
+        let expected = expected_bytes(&mock, 1, 2);
+        let mut card = LogOnly::new(mock);
+        let mut buffer = [0; 2 * SECTOR_SIZE];
+
+        {
+            let mut guard = card.flash_guard();
+            assert_eq!(guard.read_sectors(1, &mut buffer), Ok(()));
+        }
+        assert_eq!(&buffer[..], &expected[..]);
+        assert_eq!(card.device.calls.len(), 1);
+        assert_eq!(card.device.calls[0], (1, 2 * SECTOR_SIZE));
+
+        {
+            let mut guard = card.flash_guard();
+            assert_eq!(
+                guard.read_sectors(7, &mut buffer),
+                Err(BlockError::OutOfBounds)
+            );
+            assert_eq!(
+                guard.read_sectors(1, &mut [0; 1]),
+                Err(BlockError::InvalidBufferLength)
+            );
+            assert_eq!(
+                guard.read_sectors(1, &mut []),
+                Err(BlockError::InvalidBufferLength)
+            );
+        }
+        assert_eq!(card.device.calls.len(), 1);
+        assert_eq!(card.device.single_reads, 0);
     }
 }
