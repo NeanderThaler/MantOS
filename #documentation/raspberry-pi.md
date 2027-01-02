@@ -112,6 +112,10 @@ flowchart LR
 
 Do not use kexec. The old kexec tests did not prove MantOS entry and are not part of the current recovery path. See [Hardware and boot architecture](#hardware-and-boot-architecture) for the file-selection sequence.
 
+## Raspberry Pi Zero W
+
+The board check also accepts the Zero and the Zero W, which have the same BCM2835 as the B+ but no USB hub and no wired network. On 2027-01-02 the system image ran on a Zero W Rev 1.1: started once with `tryboot` from DietPi, it ran for its set time and restarted into Linux. This was told only from the time until Linux started again (74 s with `--seconds 30`, 131 s with `--seconds 90`, 46 s for a plain reboot), as nothing of MantOS can be read there yet: no display, serial adapter or log was used. Nothing shows how far the card reading got. The board has no network in MantOS until there is a [Wi-Fi driver](https://github.com/NeanderThaler/MantOS/issues/378), and its card has no p3, so there are no programs. The rules below are for the B+ and its card.
+
 ## The log on the card
 
 `/MANTOS.LOG` is a preallocated MLGR v1 diagnostic file on p3. It is not a firmware boot file and not a normal mounted file system for MantOS. Each slot is exactly 512 bytes. Slot 0 contains the marker written by Linux. Later slots contain one record each, followed by zero padding. Empty slots are zero. A record holds a run ID, sequence, stage, elapsed microseconds, error code, text payload and checksum. The format is in [log.rs](../kernel/shared/src/log.rs).
