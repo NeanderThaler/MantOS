@@ -80,11 +80,11 @@ impl InputDevice {
             match self.device.initialize_step(host) {
                 Ok(true) => {
                     self.ready = true;
-                    self.next_poll_ms = now_ms + 1;
+                    self.next_poll_ms = now_ms + TICK_MS;
                     return Ok(());
                 }
                 Ok(false) => {
-                    self.next_poll_ms = now_ms + 1;
+                    self.next_poll_ms = now_ms + TICK_MS;
                     return Ok(());
                 }
                 Err(error) => {
@@ -110,7 +110,7 @@ impl InputDevice {
             }
             Err(_) => self.errors += 1,
         }
-        consume(self.device.repeat(now_ms));
+        consume(self.device.repeat(now_ms + EARLY_MS));
         self.next_poll_ms = now_ms + self.interval_ms;
         if self.errors >= MAX_ERRORS {
             consume(self.device.disconnect());
@@ -126,12 +126,21 @@ fn interval_ms(route: Route, interval: u8) -> u64 {
     } else {
         u64::from(interval)
     };
-    if route.speed == crate::usb::Speed::Low {
+    let ms = if route.speed == crate::usb::Speed::Low {
         // The keyboard keeps its report until asked; 20 ms still meets the 30 ms bound.
         ms.max(20)
     } else {
         ms.max(1)
-    }
+    };
+    // A thread which only wakes with the tick cannot poll more often, and under
+    // load polling more often would take time from the network.
+    ms.next_multiple_of(TICK_MS)
+}
+
+/// Whether work planned for `at_ms` is due. A round which the tick woke a little
+/// early must not leave it to the next tick.
+fn due(now_ms: u64, at_ms: u64) -> bool {
+    now_ms + EARLY_MS >= at_ms
 }
 
 fn consume(events: InputEvents) {
@@ -142,9 +151,13 @@ fn consume(events: InputEvents) {
 
 pub const BURST: usize = 16;
 /// An answer to a frame usually comes within a millisecond. A thread that slept
-/// until the next tick would find it only after ten. The clock counts in ticks, so
-/// this keeps the thread awake for 20 to 30 ms.
+/// until the next tick would find it only after up to ten, so it stays awake for
+/// this long after the last frame.
 pub const BUSY_MS: u64 = 25;
+/// The period of the scheduler's tick.
+const TICK_MS: u64 = 10;
+/// How far the rounds of two ticks may be closer together than ten milliseconds.
+const EARLY_MS: u64 = 2;
 pub const LINK_CHECK_MS: u64 = 1000;
 pub const NEGOTIATION_CHECK_MS: u64 = 100;
 pub const NETWORK_RETRY_MS: u64 = 2000;
@@ -646,7 +659,7 @@ impl Service {
         } else {
             IDLE_SCAN_MS
         };
-        if now_ms < state.last_scan_ms + interval {
+        if !due(now_ms, state.last_scan_ms + interval) {
             return false;
         }
         state.last_scan_ms = now_ms;
@@ -783,7 +796,7 @@ impl Service {
             let Some(device) = slot.as_mut() else {
                 continue;
             };
-            if now_ms < device.next_poll_ms {
+            if !due(now_ms, device.next_poll_ms) {
                 continue;
             }
             let port = device.port;
@@ -958,6 +971,17 @@ mod tests {
         assert_eq!(keyboard.repeat(1500).len(), 1);
         assert!(keyboard.repeat(1539).is_empty());
         assert_eq!(keyboard.repeat(1540).len(), 1);
+    }
+
+    #[test]
+    fn polling_keeps_the_rhythm_of_the_tick() {
+        let route = |speed| Route::via_hub(1, 2, speed, 8);
+        assert_eq!(interval_ms(route(Speed::Full), 1), TICK_MS);
+        assert_eq!(interval_ms(route(Speed::Full), 11), 2 * TICK_MS);
+        assert_eq!(interval_ms(route(Speed::Low), 8), 2 * TICK_MS);
+        // Two ticks whose rounds came 9 ms apart, and a round of a busy thread.
+        assert!(due(1009, 1000 + TICK_MS));
+        assert!(!due(1007, 1000 + TICK_MS));
     }
 
     #[test]

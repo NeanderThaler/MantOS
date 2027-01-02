@@ -8,6 +8,9 @@ const PIT_CHANNEL_0: u16 = 0x40;
 const PIT_CHANNEL_2: u16 = 0x42;
 const PIT_COMMAND: u16 = 0x43;
 const PIT_GATE: u16 = 0x61;
+const PIC_COMMAND: u16 = 0x20;
+/// OCW3: the next read returns the interrupt request register.
+const PIC_READ_REQUESTS: u8 = 0x0a;
 const PIT_INPUT_HZ: u32 = 1_193_182;
 const FREQUENCY_HZ: u32 = 100;
 const PIT_DIVISOR: u16 = (PIT_INPUT_HZ / FREQUENCY_HZ) as u16;
@@ -83,15 +86,29 @@ fn calibrate_tsc() -> Option<u64> {
     }
 }
 
-fn pit_fraction() -> u64 {
+/// The clock without an invariant TSC: counted ticks and the counter of the
+/// current one. Interrupts must be disabled.
+fn pit_sample() -> u64 {
     outb(PIT_COMMAND, 0);
-    let low = u32::from(inb(PIT_CHANNEL_0));
-    let high = u32::from(inb(PIT_CHANNEL_0));
-    let counter = low | high << 8;
-    if counter == 0 || counter > u32::from(PIT_DIVISOR) {
-        return 0;
-    }
-    scale(u64::from(PIT_DIVISOR - counter as u16), 1_000_000, u64::from(PIT_INPUT_HZ))
+    let low = u16::from(inb(PIT_CHANNEL_0));
+    let high = u16::from(inb(PIT_CHANNEL_0));
+    // After the latch, so that a wrap between the two reads is not counted twice.
+    outb(PIC_COMMAND, PIC_READ_REQUESTS);
+    let pending = inb(PIC_COMMAND) & 1 != 0;
+    pit_microseconds(ticks(), low | high << 8, pending)
+}
+
+/// `counter` counts down from [`PIT_DIVISOR`]. A `pending` tick has not been
+/// counted yet; it belongs to this sample if the counter has just started again.
+fn pit_microseconds(ticks: u64, counter: u16, pending: bool) -> u64 {
+    let elapsed = match counter {
+        1..=PIT_DIVISOR => PIT_DIVISOR - counter,
+        _ => 0,
+    };
+    let ticks = ticks + u64::from(pending && elapsed < PIT_DIVISOR / 2);
+    // A tick is 11931 PIT clocks, which is 69 millionths less than 10 ms.
+    let clocks = ticks * u64::from(PIT_DIVISOR) + u64::from(elapsed);
+    scale(clocks, 1_000_000, u64::from(PIT_INPUT_HZ))
 }
 
 fn delay_20ms() {
@@ -153,9 +170,7 @@ pub fn clock_us() -> u64 {
             if INVARIANT_TSC {
                 scale(tsc().wrapping_sub(START_TSC), 1_000_000, TSC_HZ)
             } else {
-                // A pending tick can make ticks one too low; Monotonic pauses briefly.
-                let sample = scale(ticks(), 10_000, 1).saturating_add(pit_fraction());
-                (*core::ptr::addr_of_mut!(FALLBACK)).update(sample)
+                (*core::ptr::addr_of_mut!(FALLBACK)).update(pit_sample())
             }
         }
     } else {
@@ -163,4 +178,29 @@ pub fn clock_us() -> u64 {
     };
     crate::sched::interrupt_restore(flags);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_counter_of_the_tick_gives_microseconds() {
+        assert_eq!(pit_microseconds(0, PIT_DIVISOR, false), 0);
+        assert_eq!(pit_microseconds(0, PIT_DIVISOR - 12, false), 10);
+        // 100 ticks of 11931 clocks are a little less than a second.
+        assert_eq!(pit_microseconds(100, PIT_DIVISOR, false), 999_931);
+        // A counter out of range adds nothing.
+        assert_eq!(pit_microseconds(100, 0, false), 999_931);
+    }
+
+    #[test]
+    fn a_tick_which_is_not_counted_yet_is_not_lost() {
+        let before = pit_microseconds(7, 1, false);
+        let after = pit_microseconds(7, PIT_DIVISOR - 2, true);
+        assert!(after > before && after - before < 5, "{before} {after}");
+        assert_eq!(after, pit_microseconds(8, PIT_DIVISOR - 2, false));
+        // Latched before the wrap which then raised the interrupt.
+        assert_eq!(pit_microseconds(7, 1, true), before);
+    }
 }

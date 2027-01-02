@@ -144,6 +144,21 @@ work = Path(tempfile.mkdtemp())
 files = f"http://{HOST}:8080"
 
 
+def clock():
+    """The microsecond clock against the clock of this PC."""
+    started = time.perf_counter()
+    output = shell.run("worker clock 5")
+    host = time.perf_counter() - started
+    match = re.search(r"clock-us=(\d+) ticks=\d+ step-us=(\d+) read-ns=(\d+) backwards=(\d+)", output)
+    assert match, repr(output)
+    micros, step, read_ns, backwards = map(int, match.groups())
+    # The counter of the board has steps of 1 us; one read takes a few of them. The
+    # time here also holds the network and the start of the program.
+    assert 1 <= step <= 20 and not backwards, output
+    assert abs(micros / 1_000_000 - host) < 0.5, (micros, host)
+    return f"{micros / 1_000_000:.4f} s, here {host:.4f} s, step {step} us, read {read_ns} ns"
+
+
 def shows(command, wanted):
     def action():
         output = shell.run(command)
@@ -516,6 +531,7 @@ check("messages between programs", shows("messages test", "messages-test ok"))
 check("speed of messages", shows("messages speed", " us"))
 check("name lookup", shows("nslookup example.com", "Address: "))
 check("ping to the internet", shows("ping -c 2 example.com", " received"))
+check("clock", clock)
 check("alloc", shows("worker heap 7 500", "heap ok"))
 check("compress with a foreign crate", shows("worker pack 102400", "pack ok 102400"))
 check("a crash is named", shows("worker fault", "Program stopped by a fault"))

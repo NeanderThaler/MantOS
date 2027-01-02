@@ -159,12 +159,23 @@ The [process handlers](../kernel/shared/src/syscall.rs) copy paths and argument 
 | 104 | `SYS_CURRENT_DIR` | `out: ptr`, `capacity: word` | Copies the inherited working directory including NUL; returns its length or a negative error. |
 | 105 | `SYS_SET_CURRENT_DIR` | `path: in ptr` | Sets the current process directory after checking that it exists; children inherit it. Returns `0` or `-1`. |
 
-On the PC, `SYS_CLOCK` uses an invariant TSC calibrated twice against a 20 ms
-PIT channel-2 one-shot with interrupts disabled. Without invariant TSC it uses
-PIT ticks and the latched counter between ticks; a pending tick can briefly hold
-that fallback. If interrupts stay off across a PIT wrap, it cannot reconstruct
-the missed wrap and clamps instead of going backwards. The Pi extends its 1 MHz
-counter from every raw sample, including timer interrupts and clock reads.
+`SYS_CLOCK` counts in microseconds on every machine, independently of the 10 ms tick
+of `SYS_TICKS` and of the limits of the waiting calls: a program which sleeps still
+wakes with the tick. [`worker clock SECONDS`](../programs/worker/src/main.rs) shows
+the smallest step and the time of one read.
+
+| Machine | Source | Step | Rate error |
+| --- | --- | --- | --- |
+| PC with an invariant TSC | TSC, calibrated twice against a 20 ms PIT one-shot | 1 µs | estimated at up to 200 millionths, from the PIT crystal and the calibration |
+| PC without it, also QEMU without KVM | counted PIT ticks and the counter of the current one | 1 µs (the PIT counts every 0.84 µs) | that of the PIT crystal |
+| Raspberry Pi 1 | 1 MHz system timer | 1 µs | that of its crystal |
+| Galaxy Tab S | global counter of the MCT, from a 24 MHz crystal | 1 µs | that of its crystal; about 130 millionths against a PC over 120 s, as precise as that measurement was |
+
+A read costs a system call, so intervals of a few microseconds include it. Without an
+invariant TSC it also reads the timer chips through slow ports. There, if interrupts
+stay off longer than a tick, the clock loses the missed ticks and holds its last value
+instead of going backwards. The Pi and the tablet extend the low 32 bits of their
+counter, which wrap after 71 minutes, on every tick and every read.
 
 A process that the kernel stops after a CPU fault has exit status `139`, exposed as `EXIT_FAULT` in the SDK. A program can also return this value itself; only call 126 tells the difference.
 
