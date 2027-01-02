@@ -1,16 +1,11 @@
-//! Wi-Fi: the calls 84 to 87 and the thread which uses the stick's firmware.
+//! Wi-Fi: the calls 84 to 87, which the module `wifi` answers through call 140.
 //!
 //! A call only notes what is wanted and reads what is known, so no program
-//! waits for the radio. The thread does the work.
+//! waits for the radio. The driver is not part of the kernel.
 
-#[cfg(qca_firmware)]
 use core::fmt::Write;
 use core::mem::offset_of;
-#[cfg(qca_firmware)]
-use core::sync::atomic::{AtomicBool, Ordering};
 
-#[cfg(qca_firmware)]
-use mantos_core::blocks::order_for;
 use mantos_core::net::wpa::wipe;
 use mantos_core::runtime::Target;
 use mantos_core::sched::EVENT_OTHER;
@@ -19,68 +14,17 @@ use mantos_core::wifi::{
     WifiCredentials, WifiNetwork, WifiStatus, SECURITY_WPA2_PSK, STATE_CONNECTED, STATE_CONNECTING,
     STATE_ERROR, STATE_IDLE, STATE_SCANNING, STATE_UNAVAILABLE,
 };
-#[cfg(qca_firmware)]
-use mantos_core::wifi::{ERROR_DEVICE, ERROR_LINK_LOST};
 use mantos_core::wifi_control::{Command, Control, KEPT};
 use mantos_core::wifi_driver_abi::*;
 
-#[cfg(qca_firmware)]
-use qca9377::client::Service;
-#[cfg(qca_firmware)]
-use qca9377::session::Session;
-use qca9377::station::MAX_NETWORKS;
-#[cfg(qca_firmware)]
-use qca9377::station::{Network, Networks, Station};
-
 use crate::drivers::timer;
 use crate::drivers::xhci;
-#[cfg(qca_firmware)]
-use crate::drivers::xhci::QcaTransport;
-#[cfg(qca_firmware)]
 use crate::fault::Console;
-#[cfg(qca_firmware)]
-use crate::process::physical;
 use crate::process::Pc;
-#[cfg(qca_firmware)]
-use crate::random;
 use crate::sched;
 
-const _: () = assert!(KEPT == MAX_NETWORKS);
-/// The name of the module which may be the driver instead of the kernel.
+/// The name of the module which is the driver.
 const MODULE: &str = "wifi";
-
-/// What a station works with. It is too large for the kernel image, so it gets
-/// pages of its own once the firmware runs.
-#[cfg(qca_firmware)]
-struct Buffers {
-    frame: [u8; 4096],
-    messages: [[u8; 4096]; 4],
-    networks: Networks,
-}
-
-/// The firmware of the stick. Only the holder of `DRIVER_TAKEN` uses it.
-#[cfg(qca_firmware)]
-struct Driver {
-    session: Option<Session<'static, QcaTransport>>,
-}
-
-#[cfg(qca_firmware)]
-static DRIVER_TAKEN: AtomicBool = AtomicBool::new(false);
-#[cfg(qca_firmware)]
-static mut DRIVER: Driver = Driver { session: None };
-
-/// The one lock of the driver and of the buffers which its station borrows.
-/// The console's `wifi` command and the Wi-Fi thread both take it.
-#[cfg(qca_firmware)]
-fn driver<R>(operation: impl FnOnce(&mut Driver) -> R) -> R {
-    while DRIVER_TAKEN.swap(true, Ordering::Acquire) {
-        sched::yield_now();
-    }
-    // SAFETY: The lock is held until the operation has returned.
-    let result = operation(unsafe { &mut *core::ptr::addr_of_mut!(DRIVER) });
-    DRIVER_TAKEN.store(false, Ordering::Release);
-    result
-}
 
 /// What the calls see; guarded by disabled interrupts.
 static mut CONTROL: Control = Control::new();
@@ -105,6 +49,16 @@ fn request(state: u32, command: Command, credentials: Option<&WifiCredentials>) 
 
 pub fn scan() -> u64 {
     request(STATE_SCANNING, Command::Scan, None) as u64
+}
+
+/// The command `wifi` of the kernel's shell.
+pub fn command() {
+    let line = match scan() as i64 {
+        0 => "wifi: looking for networks",
+        -2 => "wifi: busy; try again",
+        _ => "wifi: no driver is ready; see the commands module and log",
+    };
+    let _ = writeln!(Console, "{line}");
 }
 
 /// Copies the latest scan, up to the caller's capacity.
@@ -281,146 +235,5 @@ fn take_for_module(request: &WifiDriverRequest) -> Result<i64, i64> {
 pub fn process_ended(id: u32) {
     if locked(|control| control.detach(id)) {
         sched::notify(EVENT_OTHER);
-    }
-}
-
-/// The lines of the driver which do not go through a writer.
-#[cfg(qca_firmware)]
-fn report(line: core::fmt::Arguments) {
-    let _ = Console.write_fmt(line);
-}
-
-#[cfg(qca_firmware)]
-fn publish(session: &Session<'static, QcaTransport>) {
-    let mut found = [WifiNetwork::EMPTY; KEPT];
-    let count = session.found(&mut found);
-    locked(|control| control.publish(&found[..count]));
-}
-
-/// Looks around. Errors are reported and returned.
-#[cfg(qca_firmware)]
-fn look(driver: &mut Driver) -> Result<(), i32> {
-    let session = driver.session.as_mut().ok_or(ERROR_DEVICE)?;
-    let result = session.look(&mut Console);
-    publish(session);
-    result
-}
-
-/// Connects with this password, which is wiped as soon as the key is derived.
-#[cfg(qca_firmware)]
-fn join(driver: &mut Driver, credentials: &mut WifiCredentials) -> Result<[u8; 6], i32> {
-    let session = driver.session.as_mut().ok_or(ERROR_DEVICE)?;
-    session.join(credentials, random::hardware_bytes, &mut Console)
-}
-
-/// Reads what the stick sends between requests.
-#[cfg(qca_firmware)]
-fn listen(driver: &mut Driver) {
-    let Some(session) = driver.session.as_mut() else {
-        return;
-    };
-    if session.listen(&mut Console) == Ok(true) {
-        // The status says so by itself; a request which waits keeps its own state.
-        locked(|control| control.report(STATE_ERROR, ERROR_LINK_LOST, None));
-        sched::notify(EVENT_OTHER);
-    }
-}
-
-/// Ends the work of the thread with this state.
-#[cfg(qca_firmware)]
-fn finish(serial: u32, state: u32, error: i32, active: Option<[u8; 6]>) {
-    locked(|control| control.finish(serial, state, error, active));
-    sched::notify(EVENT_OTHER);
-}
-
-#[cfg(qca_firmware)]
-extern "C" fn thread() {
-    loop {
-        let (command, serial, mut credentials) = locked(|control| control.take());
-        match command {
-            Command::None => {
-                driver(listen);
-                sched::wait_event_kind(5, EVENT_OTHER);
-            }
-            Command::Scan => match driver(look) {
-                Ok(()) => finish(serial, STATE_IDLE, 0, None),
-                Err(error) => finish(serial, STATE_ERROR, error, None),
-            },
-            Command::Connect => match driver(|driver| join(driver, &mut credentials)) {
-                Ok(bssid) => finish(serial, STATE_CONNECTED, 0, Some(bssid)),
-                Err(error) => finish(serial, STATE_ERROR, error, None),
-            },
-        }
-        wipe(&mut credentials.password);
-    }
-}
-
-/// Scans again if the firmware already runs. `false` if it does not.
-#[cfg(qca_firmware)]
-pub fn rescan() -> bool {
-    driver(|driver| {
-        if driver.session.is_none() {
-            return false;
-        }
-        let _ = look(driver);
-        true
-    })
-}
-
-/// Starts the interface of the firmware which has just been uploaded, looks
-/// around and starts the Wi-Fi thread.
-#[cfg(qca_firmware)]
-pub fn start_station() {
-    static mut TRANSPORT: QcaTransport = QcaTransport;
-    static mut MESSAGE_SERVICES: [Service; 4] = [Service::Other(0); 4];
-    static mut MESSAGE_LENGTHS: [usize; 4] = [0; 4];
-    let started = driver(|driver| {
-        if driver.session.is_some() {
-            return false;
-        }
-        let Some(block) = physical::allocate_block(order_for(size_of::<Buffers>())) else {
-            let _ = writeln!(Console, "wifi: no memory for the buffers");
-            return false;
-        };
-        let buffers = block.cast::<Buffers>();
-        // SAFETY: The block is large enough, aligned to a page, not used by
-        // anything else and never given back. All zeroes are valid bytes, and
-        // every entry of the list of networks is written, one at a time so
-        // that no copy of the list is on the stack, before there is a
-        // reference to it. Only the one station borrows these and the statics, and there is only
-        // one, since it is created here under the lock while there is none.
-        let (buffers, transport, services, lengths) = unsafe {
-            core::ptr::write_bytes(block, 0, size_of::<Buffers>());
-            let list = core::ptr::addr_of_mut!((*buffers).networks.list).cast::<Option<Network>>();
-            (0..MAX_NETWORKS).for_each(|index| list.add(index).write(None));
-            (
-                &mut *buffers,
-                &mut *core::ptr::addr_of_mut!(TRANSPORT),
-                &mut *core::ptr::addr_of_mut!(MESSAGE_SERVICES),
-                &mut *core::ptr::addr_of_mut!(MESSAGE_LENGTHS),
-            )
-        };
-        let Buffers { frame, messages, networks } = buffers;
-        let station =
-            Station::start(transport, frame, messages, services, lengths, report, &mut Console)
-                .and_then(|mut station| {
-                    station.create()?;
-                    Ok(station)
-                });
-        match station {
-            Ok(station) => driver.session = Some(Session::new(station, networks)),
-            Err(error) => {
-                let _ = writeln!(Console, "wifi: {}", error.0);
-                return false;
-            }
-        }
-        let result = look(driver);
-        let state = if result.is_ok() { STATE_IDLE } else { STATE_ERROR };
-        locked(|control| control.report(state, result.err().unwrap_or(0), None));
-        sched::notify(EVENT_OTHER);
-        true
-    });
-    if started {
-        sched::spawn(thread);
     }
 }

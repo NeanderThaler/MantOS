@@ -29,8 +29,6 @@ mod device;
 mod user;
 
 use device::{Device, SlotMemory};
-#[cfg(qca_firmware)]
-pub use device::QcaTransport;
 pub use user::{call, module as device_module, process_ended, service};
 
 const XHCI_CLASS: u32 = 0x0c_03_30;
@@ -99,7 +97,6 @@ const TRIES: u32 = 3;
 pub(super) const MAX_SLOTS: usize = 16;
 const MAX_INPUTS: usize = 8;
 const QCA9377_VENDOR: u16 = 0x057c;
-const QCA9377_PRODUCT: u16 = 0x8602;
 const AVM_STORAGE_PRODUCT: u16 = 0x62ff;
 const HUB_CLASS: u8 = 9;
 /// The AVM storage mode accepts one bulk CBW-like command to leave that mode.
@@ -800,16 +797,11 @@ impl Controller {
             "usb: port {port}: {vendor:04x}:{product:04x} class {class:02x}, {}",
             speed_name(speed)
         );
-        // Without an entry, the kernel drives the Wi-Fi stick itself.
-        let owner = user::module();
-        let claimed = match owner {
-            Some(_) => user::wanted(vendor, product) && class != HUB_CLASS,
-            None => vendor == QCA9377_VENDOR && product == QCA9377_PRODUCT,
-        };
+        let claimed = user::wanted(vendor, product) && class != HUB_CLASS;
         if !adapter_only && claimed && self.device.is_none() {
             let device = Device::new(slot, port, speed, vendor, product);
             let done = self.claim(device, ring, core::mem::take(memory));
-            match (done, owner) {
+            match (done, user::module()) {
                 (true, Some(module)) => {
                     // Also what a system call of the module needs to set it up.
                     let _ = writeln!(
@@ -819,10 +811,7 @@ impl Controller {
                         crate::sched::STACK_SIZE
                     );
                 }
-                (true, None) => {
-                    let _ = writeln!(Console, ", QCA9377 Wi-Fi");
-                }
-                (false, _) => {
+                _ => {
                     let _ = writeln!(Console, ", cannot configure");
                 }
             }
@@ -1773,39 +1762,6 @@ impl Drop for BusyGuard {
     }
 }
 
-/// Uploads the firmware to the Wi-Fi stick, if the kernel was built with it.
-pub fn qca9377_probe() {
-    if let Some(module) = user::module() {
-        let _ = writeln!(Console, "wifi: devices.yml gives a device to module {module}");
-        return;
-    }
-    #[cfg(qca_firmware)]
-    {
-        use qca9377::boot::{self, Firmware};
-        // Firmware which already runs only looks around again.
-        if crate::wifi::rescan() {
-            return;
-        }
-        let file: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/firmware.bin"));
-        let board: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/board.bin"));
-        let Some(firmware) = Firmware::parse(file) else {
-            let _ = writeln!(Console, "wifi: the firmware file is damaged");
-            return;
-        };
-        match boot::start(&mut QcaTransport, &firmware, board) {
-            Ok(()) => {
-                let _ = writeln!(Console, "wifi: firmware started");
-                crate::wifi::start_station();
-            }
-            Err(error) => {
-                let _ = writeln!(Console, "wifi: firmware not started: {error:?}");
-            }
-        }
-    }
-    #[cfg(not(qca_firmware))]
-    let _ = writeln!(Console, "wifi: built without firmware for the QCA9377");
-}
-
 /// Does what [`report`] does while the system starts, if there is a controller and
 /// the settings do not say `usb.driver: off`.
 pub fn start() {
@@ -1867,20 +1823,6 @@ pub fn report() {
             }
             if disks.iter().any(Option::is_some) {
                 usb_disk::mount(disks);
-            }
-            // SAFETY: As for `poll`; only the presence of the stick is read.
-            if unsafe { (*core::ptr::addr_of!(CONTROLLER)).as_ref() }
-                .is_some_and(|controller| controller.device.is_some())
-                && user::module().is_none()
-            {
-                qca9377_probe();
-                // The deepest use of this thread's stack, which the driver must keep low.
-                let _ = writeln!(
-                    Console,
-                    "wifi: kernel stack used {} of {} bytes",
-                    crate::sched::stack_used(),
-                    crate::sched::STACK_SIZE
-                );
             }
         }
         Err(reason) => {

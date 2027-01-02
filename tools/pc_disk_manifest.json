@@ -40,6 +40,8 @@
     {"source": "config/desktop.yml", "destination": "/MantOS/conf/desktop.yml"},
     {"source": "config/network.yml", "destination": "/MantOS/conf/network.yml"},
     {"source": "config/startup.yml", "destination": "/MantOS/conf/startup.yml"},
+    {"source": "config/modules.yml", "destination": "/MantOS/conf/modules.yml"},
+    {"source": "config/devices.yml", "destination": "/MantOS/conf/devices.yml"},
     {"source": "programs/audio-service/target/x86_64-unknown-none/release/audio-service", "destination": "/MantOS/kernel/current/audio-service"},
     {"source": "programs/audio-service/target/x86_64-unknown-none/release/audio-service", "destination": "/MantOS/kernel/fallback/audio-service"},
     {"source": "programs/testmodule/target/x86_64-unknown-none/release/testmodule", "destination": "/MantOS/kernel/current/test-module"},

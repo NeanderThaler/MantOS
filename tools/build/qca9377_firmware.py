@@ -230,7 +230,7 @@ def main():
     except (OSError, ValueError) as error:
         print(f"qca9377_firmware: {error}", file=sys.stderr)
         return 1
-    print(f"Set MANTOS_QCA_FIRMWARE={args.destination.resolve()} for the kernel build.")
+    print(f"Set MANTOS_QCA_FIRMWARE={args.destination.resolve()} for the PC disk image.")
     return 0
 
 

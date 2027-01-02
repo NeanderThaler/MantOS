@@ -9,7 +9,6 @@ path = "src/main.rs"
 
 [dependencies]
 mantos-core = { path = "../shared" }
-qca9377 = { package = "mantos-qca9377", path = "../../drivers/qca9377" }
 
 [profile.release]
 panic = "abort"
