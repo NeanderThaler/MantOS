@@ -88,6 +88,7 @@ def kernel_image(out, run, binary, name, emmc_lba0=False, bootstrap_plan=None, b
     if bootstrap or bootstrap_payload:
         env.pop("MANTOS_TAB_EMMC_LBA0", None)
         env.pop("MANTOS_WIFI_FIRMWARE", None)
+        env.pop("MANTOS_WIFI_FROM_CARD", None)
         features = "emmc-bootstrap-payload"
         if bootstrap:
             features = "emmc-bootstrap-loader"
@@ -100,6 +101,7 @@ def kernel_image(out, run, binary, name, emmc_lba0=False, bootstrap_plan=None, b
         features = "emmc-default-loader"
     if runtime_trial:
         env.pop("MANTOS_WIFI_FIRMWARE", None)
+        env.pop("MANTOS_WIFI_FROM_CARD", None)
         env.pop("MANTOS_TAB_CRASH", None)
         features = "emmc-runtime-trial-loader" if bootstrap else "emmc-runtime-trial-payload"
         env["MANTOS_TAB_SECONDS"] = "10"
@@ -188,12 +190,18 @@ def main():
                       help="RECOVERY only: pinned runtime acceptance with bounded return")
     parser.add_argument("--crash", choices=("fault", "panic"),
                         help="with --system: fail on purpose after 5 seconds")
-    parser.add_argument("--wifi", type=pathlib.Path,
-                        help="with --system: folder with the tablet's Wi-Fi firmware files")
+    firmware = parser.add_mutually_exclusive_group()
+    firmware.add_argument("--wifi", type=pathlib.Path,
+                          help="with --system: Wi-Fi with the firmware files of this folder "
+                               "in the image")
+    firmware.add_argument("--wifi-from-card", action="store_true",
+                          help="with --system: Wi-Fi with the firmware files of the microSD "
+                               "card, in MantOS/firmware/bcm4354")
     parser.add_argument("--env", type=pathlib.Path,
-                        help="with --wifi: join the network of WIFI_NAME and WIFI_PASSWORD "
+                        help="with --wifi or --wifi-from-card: join the network of WIFI_NAME and WIFI_PASSWORD "
                              "in this file; the image then holds its key")
-    parser.add_argument("--mac", help="with --wifi: the tablet's Wi-Fi address")
+    parser.add_argument("--mac",
+                        help="with --wifi or --wifi-from-card: the tablet's Wi-Fi address")
     parser.add_argument("--seconds", type=int,
                         help="with --system: restart into Android after this time (600); 0: never")
     parser.add_argument("--idle", type=int,
@@ -232,10 +240,10 @@ def main():
             parser.error("expected a 96-byte private bootstrap plan")
         if args.out.exists():
             parser.error("bootstrap needs a new private --out directory")
-        if not default_candidate and (args.env or args.wifi or args.mac):
+        if not default_candidate and (args.env or args.wifi or args.wifi_from_card or args.mac):
             parser.error("bootstrap diagnostics do not accept network options")
-        if default_candidate and (args.env or args.mac) and not args.wifi:
-            parser.error("default runtime network options need --wifi")
+        if default_candidate and (args.env or args.mac) and not (args.wifi or args.wifi_from_card):
+            parser.error("default runtime network options need --wifi or --wifi-from-card")
         if default_candidate and args.wifi:
             for name in ("bcmdhd_sta.bin", "nvram_net.txt_4354_a1"):
                 if not (args.wifi / name).is_file():
@@ -244,7 +252,11 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
     out = args.out.resolve()
     if args.wifi:
+        os.environ.pop("MANTOS_WIFI_FROM_CARD", None)
         os.environ["MANTOS_WIFI_FIRMWARE"] = str(args.wifi.resolve())
+    if args.wifi_from_card:
+        os.environ.pop("MANTOS_WIFI_FIRMWARE", None)
+        os.environ["MANTOS_WIFI_FROM_CARD"] = "1"
     if args.env:
         os.environ.update(network_settings(args.env))
     if args.mac:

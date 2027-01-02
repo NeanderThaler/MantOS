@@ -7,13 +7,13 @@ verified by size and SHA-256. No proprietary binary is stored in MantOS.
 """
 
 import argparse
-import hashlib
 from pathlib import Path
 import struct
 import sys
 import tempfile
-from urllib.request import Request, urlopen
 import zipfile
+
+from common import download, verify
 
 LINUX_COMMIT = "6569e83cfaab540272bc7ae4a28957a00e9f8d1a"
 SDIO_URL = (
@@ -25,6 +25,10 @@ SDIO_SIZE = 617852
 SDIO_SHA256 = "017b4ae7bdb5821ecb439fbf96d198421a57926918f2513db5fbd6d9c01debe6"
 
 AVM_ARCHIVE_NAME = "avm_fritz!wlanusb_stick_ac430_mu_mimo_x64_english_Build_061221.zip"
+AVM_ARCHIVE_URL = (
+    "https://download.avm.de/fritzwlan/fritzwlan-usb-stick-ac-430-mu-mimo/other/"
+    "fritz.os/" + AVM_ARCHIVE_NAME.replace("!", "%21")
+)
 AVM_ARCHIVE_SIZE = 4489025
 AVM_ARCHIVE_SHA256 = "241ade932b9b3a66d3ad5ee2c8de446d469c3a6637fcf406d05167e921c4f394"
 AVM_FILES = {
@@ -56,22 +60,6 @@ OUTPUTS = {
         "514ee534d06c9edfe556136879e7329c87e028e41beab11d73af05a964000553",
     ),
 }
-
-
-def verify(data, name, size, digest):
-    actual = hashlib.sha256(data).hexdigest()
-    if len(data) != size or actual != digest:
-        raise ValueError(
-            f"{name}: expected {size} bytes and SHA-256 {digest}, "
-            f"received {len(data)} bytes and SHA-256 {actual}"
-        )
-    return data
-
-
-def download(url):
-    request = Request(url, headers={"User-Agent": "MantOS-firmware-fetch"})
-    with urlopen(request, timeout=60) as response:
-        return response.read()
 
 
 def read_sdio(path=None):
