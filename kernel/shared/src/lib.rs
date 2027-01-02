@@ -36,6 +36,7 @@ pub mod messages;
 pub mod modules;
 pub mod mounted;
 pub mod net;
+pub mod net_adapter;
 pub use mantos_abi::net_adapter_abi;
 pub mod pages;
 pub mod partition;
