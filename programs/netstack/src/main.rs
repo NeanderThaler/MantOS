@@ -274,6 +274,9 @@ fn run() -> u64 {
             }
             stack.frame_sent();
         }
+        // Before the news, so that a program which hears it finds the connection.
+        // SAFETY: A reference is valid. The kernel only reads the word.
+        unsafe { core::ptr::addr_of_mut!(ring.acceptable).write_volatile(stack.acceptable()) };
         let event = stack.take_event();
         if event {
             ring.event = 1;
@@ -303,7 +306,7 @@ fn run() -> u64 {
             }
             heartbeat = now;
         }
-        sdk::wait_event_kind(10, sdk::EVENT_NETWORK | sdk::EVENT_MESSAGE);
+        sdk::wait_event_kind(10, sdk::EVENT_FRAMES | sdk::EVENT_MESSAGE);
     }
 }
 

@@ -6,7 +6,7 @@ use super::module::{
 };
 use crate::messages::{self, SharedRef};
 use crate::runtime::Target;
-use crate::sched::{EVENT_MESSAGE, EVENT_NETWORK};
+use crate::sched::{EVENT_FRAMES, EVENT_MESSAGE, EVENT_NETWORK};
 
 static mut RING: Option<(SharedRef, *mut Ring)> = None;
 static mut PAGES: RingPages = RingPages([core::ptr::null_mut(); RING_PAGES]);
@@ -15,9 +15,73 @@ static mut OWNER: u32 = 0;
 static mut LOST: bool = false;
 static mut LISTENERS: [Listener; MAX_LISTENERS] = [Listener::EMPTY; MAX_LISTENERS];
 static mut LISTENER_COUNT: usize = 0;
-static mut QUEUE: [FrameSlot; 16] = [FrameSlot::EMPTY; 16];
-static mut QUEUE_HEAD: usize = 0;
-static mut QUEUE_COUNT: usize = 0;
+static mut BACKLOG: Backlog = Backlog::EMPTY;
+
+const BACKLOG_FRAMES: usize = 16;
+
+/// Frames of the adapter which wait for a place in the ring. The thread of the
+/// adapter and the system call of the module both move them, so every use of it,
+/// and of the writing side of the ring, is done with the interrupts off.
+struct Backlog {
+    frames: [FrameSlot; BACKLOG_FRAMES],
+    head: usize,
+    count: usize,
+}
+
+impl Backlog {
+    const EMPTY: Self = Self { frames: [FrameSlot::EMPTY; BACKLOG_FRAMES], head: 0, count: 0 };
+
+    fn clear(&mut self) {
+        (self.head, self.count) = (0, 0);
+    }
+
+    /// Moves the oldest frame into the ring, if there is one and a place for it.
+    fn move_one(&mut self, ring: &mut Ring, pages: &impl Pages) -> bool {
+        if self.count == 0 {
+            return false;
+        }
+        let frame = &self.frames[self.head];
+        if !module::push(ring, pages, Direction::ToModule, &frame.bytes[..frame.length as usize]) {
+            return false;
+        }
+        self.head = (self.head + 1) % BACKLOG_FRAMES;
+        self.count -= 1;
+        true
+    }
+
+    /// Puts a frame into the ring, or behind those which wait already.
+    fn add(&mut self, ring: &mut Ring, pages: &impl Pages, frame: &[u8]) -> bool {
+        if self.count == 0 && module::push(ring, pages, Direction::ToModule, frame) {
+            return true;
+        }
+        if self.count == BACKLOG_FRAMES || frame.len() > MAX_FRAME {
+            return false;
+        }
+        let slot = &mut self.frames[(self.head + self.count) % BACKLOG_FRAMES];
+        slot.length = frame.len() as u32;
+        slot.bytes[..frame.len()].copy_from_slice(frame);
+        self.count += 1;
+        true
+    }
+}
+
+/// Runs `operation` with the interrupts off.
+fn uninterrupted<T: Target, R>(operation: impl FnOnce() -> R) -> R {
+    let saved = T::interrupt_save();
+    let result = operation();
+    T::interrupt_restore(saved);
+    result
+}
+
+/// Moves waiting frames while there is room. `once` runs one step with the interrupts
+/// off; between two frames they are on again.
+fn move_all(mut once: impl FnMut() -> bool) -> bool {
+    let mut moved = false;
+    while once() {
+        moved = true;
+    }
+    moved
+}
 
 /// The kernel's addresses of the pages. Valid while there is a ring.
 #[derive(Clone, Copy)]
@@ -268,8 +332,7 @@ pub fn attach<T: Target>(handle: u64, mac: u64) -> i64 {
     }
     let pointer = pages.page(0).cast::<Ring>();
     unsafe {
-        QUEUE_HEAD = 0;
-        QUEUE_COUNT = 0;
+        (*core::ptr::addr_of_mut!(BACKLOG)).clear();
         PAGES = pages;
         pointer.cast::<u8>().write_bytes(0, PAGE_SIZE as usize);
         (*pointer).state = RING_ACTIVE;
@@ -322,59 +385,45 @@ pub fn detach<T: Target>(owner: u32) {
     }
     unsafe {
         OWNER = 0;
-        QUEUE_HEAD = 0;
-        QUEUE_COUNT = 0;
+        (*core::ptr::addr_of_mut!(BACKLOG)).clear();
         LOST = true;
     }
     T::notify(EVENT_NETWORK);
+    T::notify(EVENT_FRAMES);
     T::notify(EVENT_MESSAGE);
 }
 
 /// Hands over frames that did not fit before.
 pub fn pump<T: Target>() {
-    let Some(ring) = ring().filter(|ring| ring.state == RING_ACTIVE) else {
-        return;
-    };
-    let mut moved = false;
-    while unsafe { QUEUE_COUNT } != 0 {
-        let frame = unsafe { &QUEUE[QUEUE_HEAD] };
-        let bytes = &frame.bytes[..frame.length as usize];
-        if !module::push(ring, &pages(), Direction::ToModule, bytes) {
-            break;
-        }
-        moved = true;
-        unsafe {
-            QUEUE_HEAD = (QUEUE_HEAD + 1) % QUEUE.len();
-            QUEUE_COUNT -= 1;
-        }
-    }
+    let moved = move_all(|| {
+        uninterrupted::<T, _>(|| {
+            let Some(ring) = ring().filter(|ring| ring.state == RING_ACTIVE) else {
+                return false;
+            };
+            // SAFETY: The interrupts are off, so this is the only use.
+            unsafe { &mut *core::ptr::addr_of_mut!(BACKLOG) }.move_one(ring, &pages())
+        })
+    });
     if moved {
-        T::notify(EVENT_NETWORK);
+        T::notify(EVENT_FRAMES);
     }
 }
 
 #[inline(never)]
 pub fn receive<T: Target>(frame: &[u8]) -> bool {
-    observe_tcp(frame);
     pump::<T>();
-    let Some(ring) = ring().filter(|ring| ring.state == RING_ACTIVE) else {
-        return false;
-    };
-    // Frames that wait already come first.
-    if unsafe { QUEUE_COUNT } == 0 && module::push(ring, &pages(), Direction::ToModule, frame) {
-        T::notify(EVENT_NETWORK);
-        return true;
-    }
-    if unsafe { QUEUE_COUNT } == unsafe { QUEUE.len() } || frame.len() > MAX_FRAME {
-        return false;
-    }
-    let index = (unsafe { QUEUE_HEAD } + unsafe { QUEUE_COUNT }) % unsafe { QUEUE.len() };
-    unsafe {
-        QUEUE[index].length = frame.len() as u32;
-        QUEUE[index].bytes[..frame.len()].copy_from_slice(frame);
-        QUEUE_COUNT += 1;
-    }
-    true
+    uninterrupted::<T, _>(|| {
+        observe_tcp(frame);
+        let Some(ring) = ring().filter(|ring| ring.state == RING_ACTIVE) else {
+            return false;
+        };
+        // SAFETY: The interrupts are off, so this is the only use.
+        let taken = unsafe { &mut *core::ptr::addr_of_mut!(BACKLOG) }.add(ring, &pages(), frame);
+        if taken {
+            T::notify(EVENT_FRAMES);
+        }
+        taken
+    })
 }
 
 pub fn peek_frame(output: &mut [u8]) -> Option<usize> {
@@ -382,9 +431,14 @@ pub fn peek_frame(output: &mut [u8]) -> Option<usize> {
     module::peek(ring, &pages(), Direction::ToKernel, output)
 }
 
-pub fn frame_sent() {
+pub fn frame_sent<T: Target>() {
     if let Some(ring) = ring().filter(|ring| ring.state == RING_ACTIVE) {
+        // The module may wait for a place.
+        let full = ring.to_kernel.is_full();
         module::discard(ring, Direction::ToKernel);
+        if full {
+            T::notify(EVENT_FRAMES);
+        }
     }
 }
 
@@ -445,7 +499,7 @@ pub fn release<T: Target>(pid: u32) {
                 }
                 ring.event = 1;
             }
-            T::notify(EVENT_NETWORK);
+            T::notify(EVENT_FRAMES);
         }
     }
     let mut index = 0;
@@ -497,17 +551,128 @@ pub fn restore_listeners_into(stack: &mut super::stack::Stack) {
     }
 }
 
+/// Whether the module has said that `fd`, a listener of this program, has no
+/// connection waiting. Then `accept` needs no message to it.
+pub fn nothing_to_accept(owner: u32, fd: u64) -> bool {
+    let Some(ring) = ring().filter(|ring| ring.state == RING_ACTIVE) else {
+        return false;
+    };
+    // SAFETY: A reference is valid. The module changes the word.
+    let acceptable = unsafe { core::ptr::addr_of!(ring.acceptable).read_volatile() };
+    let (listeners, count) = listener_snapshot();
+    none_waiting(&listeners[..count], acceptable, owner, fd)
+}
+
+fn none_waiting(listeners: &[Listener], acceptable: u32, owner: u32, fd: u64) -> bool {
+    fd < u64::from(u32::BITS)
+        && acceptable & 1 << fd == 0
+        && listeners.iter().any(|listener| {
+            listener.owner == owner && listener.fd == fd && listener.listening != 0
+        })
+}
+
 pub fn take_event() -> bool {
     let Some(ring) = ring() else {
         return false;
     };
+    // Writing only when it is set cannot wipe out one which the module sets meanwhile.
     let event = ring.event != 0;
-    ring.event = 0;
+    if event {
+        ring.event = 0;
+    }
     event
 }
 
 pub fn restore_listeners() {
     if let Some(ring) = ring().filter(|ring| ring.state == RING_ACTIVE) {
         ring.event = 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::*;
+    use core::cell::{Cell, UnsafeCell};
+    use std::boxed::Box;
+
+    /// The ring's pages, with a timer that switches to the other user of the backlog
+    /// as soon as a page is touched while the interrupts are on.
+    struct Preempting<'a> {
+        memory: &'a UnsafeCell<[[u64; 512]; RING_PAGES]>,
+        interrupts_off: &'a Cell<bool>,
+        other: Option<&'a dyn Fn()>,
+        fired: Cell<bool>,
+    }
+
+    impl Pages for Preempting<'_> {
+        fn page(&self, number: usize) -> *mut u8 {
+            if !self.interrupts_off.get() && !self.fired.replace(true) {
+                if let Some(other) = self.other {
+                    other();
+                }
+            }
+            unsafe { self.memory.get().cast::<[u64; 512]>().add(number).cast() }
+        }
+    }
+
+    #[test]
+    fn two_users_of_the_backlog_move_each_frame_once() {
+        let memory = Box::new(UnsafeCell::new([[0; 512]; RING_PAGES]));
+        let interrupts_off = Cell::new(false);
+        let ring = UnsafeCell::new(Ring::EMPTY);
+        let backlog = UnsafeCell::new(Box::new(Backlog::EMPTY));
+        let plain = Preempting {
+            memory: &memory, interrupts_off: &interrupts_off, other: None, fired: Cell::new(false),
+        };
+        // Fill the ring, so that two frames wait.
+        unsafe {
+            for number in 0..module::FRAME_SLOTS as u8 + 2 {
+                assert!((**backlog.get()).add(&mut *ring.get(), &plain, &[number; 60]));
+            }
+            assert_eq!((**backlog.get()).count, 2);
+            let mut output = [0; MAX_FRAME];
+            for _ in 0..2 {
+                module::pop(&mut *ring.get(), &plain, Direction::ToModule, &mut output).unwrap();
+            }
+        }
+
+        let locked = |pages: &Preempting| {
+            move_all(|| {
+                let before = interrupts_off.replace(true);
+                let moved = unsafe { (**backlog.get()).move_one(&mut *ring.get(), pages) };
+                interrupts_off.set(before);
+                moved
+            })
+        };
+        let other = || {
+            locked(&plain);
+        };
+        let first = Preempting {
+            memory: &memory, interrupts_off: &interrupts_off, other: Some(&other), fired: Cell::new(false),
+        };
+        assert!(locked(&first));
+
+        assert_eq!(unsafe { (**backlog.get()).count }, 0);
+        let mut output = [0; MAX_FRAME];
+        let mut arrived = std::vec::Vec::new();
+        while module::pop(unsafe { &mut *ring.get() }, &plain, Direction::ToModule, &mut output).is_some() {
+            arrived.push(output[0]);
+        }
+        assert_eq!(arrived, (2..module::FRAME_SLOTS as u8 + 2).collect::<std::vec::Vec<_>>());
+    }
+
+    #[test]
+    fn accept_is_answered_at_once_only_for_a_listener_with_nothing_waiting() {
+        let listeners = [
+            Listener { owner: 7, fd: 2, port: 80, listening: 1 },
+            Listener { owner: 7, fd: 3, port: 81, listening: 0 },
+        ];
+        assert!(none_waiting(&listeners, 0, 7, 2));
+        assert!(!none_waiting(&listeners, 1 << 2, 7, 2), "one waits");
+        assert!(!none_waiting(&listeners, 0, 8, 2), "another program");
+        assert!(!none_waiting(&listeners, 0, 7, 3), "not listening");
+        assert!(!none_waiting(&listeners, 0, 7, 100));
     }
 }

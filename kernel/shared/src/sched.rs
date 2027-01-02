@@ -26,8 +26,10 @@ pub const EVENT_NETWORK: u32 = 2;
 pub const EVENT_PROCESS: u32 = 4;
 pub const EVENT_MESSAGE: u32 = 8;
 pub const EVENT_OTHER: u32 = 16;
-pub const EVENT_ALL: u32 = 31;
-const EVENT_KINDS: usize = 5;
+/// Work for the network module, which programs do not need to hear of.
+pub const EVENT_FRAMES: u32 = 32;
+pub const EVENT_ALL: u32 = 63;
+const EVENT_KINDS: usize = 6;
 
 /// Memory for more threads. See [`Scheduler::grow`].
 pub type Threads<C> = [Thread<C>; CHUNK];

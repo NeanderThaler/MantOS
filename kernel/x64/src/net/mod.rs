@@ -173,7 +173,7 @@ pub fn exchange_frames() {
         if e1000::adapter().transmit_frame(&outgoing[..length]).is_err() {
             break;
         }
-        mantos_core::net::module_kernel::frame_sent();
+        mantos_core::net::module_kernel::frame_sent::<Pc>();
     }
     crate::sched::interrupt_restore(flags);
 }

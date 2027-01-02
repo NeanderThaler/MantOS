@@ -123,6 +123,8 @@ pub struct Ring {
     pub dead_count: u32,
     pub dead_overflow: u32,
     pub dead: [u32; MAX_DEAD],
+    /// A bit for each socket of the module which has a connection to accept.
+    pub acceptable: u32,
 }
 
 impl Ring {
@@ -142,6 +144,7 @@ impl Ring {
         dead_count: 0,
         dead_overflow: 0,
         dead: [0; MAX_DEAD],
+        acceptable: 0,
     };
 }
 
