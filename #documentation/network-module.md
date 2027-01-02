@@ -19,8 +19,14 @@ TCP/IP stack; the kernel fallback uses the same `mantos-core` sources.
   them to `netstack`; blocking programs wait on their ordinary events, with a bounded
   forwarded-message wait. Syscall 96 (`SYS_NET_MODULE_RING`) attaches the ring; with
   handle 0 it exchanges waiting frames at once instead of at the next tick.
-- The module waits with `wait_event_kind` for network events. It does not spin or wait
+- The module waits with `wait_event_kind` for `EVENT_FRAMES` and messages. Programs are
+  not woken by each frame, only by news of the stack. It does not spin or wait
   forever; module readiness and heartbeat use the module-manager service protocol.
+
+- The module tells in the ring which of its listeners have a connection waiting. The
+  kernel answers every other `accept` itself, without a message.
+- Frames which find the ring full wait in the kernel. The thread of the adapter and the
+  call of the module both move them, with the interrupts off for each frame.
 
 ## Ownership and recovery
 

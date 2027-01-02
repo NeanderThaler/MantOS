@@ -1910,6 +1910,19 @@ impl Stack {
         take_pending(&mut self.sockets, listener).map_or(WOULD_BLOCK, |index| index as i64)
     }
 
+    /// A bit for each socket for which [`accept`](Self::accept) has a connection.
+    pub fn acceptable(&self) -> u32 {
+        let mut bits = 0;
+        for socket in &self.sockets {
+            if let Some(listener) = socket.pending {
+                if matches!(socket.state, TcpState::Established | TcpState::LastAck) {
+                    bits |= 1 << listener;
+                }
+            }
+        }
+        bits
+    }
+
     /// Starts or queries an outgoing TCP connection without blocking.
     pub fn connect(&mut self, pid: u32, fd: u64, ip: u32, port: u16) -> i64 {
         let Ok(index) = usize::try_from(fd) else {
@@ -3038,10 +3051,12 @@ mod tests {
         assert_eq!(stack.accept(PID, listener), WOULD_BLOCK);
         deliver(&mut stack, 1002, 501, NEXT, TCP_ACK, b"");
         deliver(&mut stack, 1003, 501, NEXT, TCP_ACK, b"");
+        assert_eq!(stack.acceptable(), 1 << listener);
         let first = stack.accept(PID, listener);
         let second = stack.accept(PID, listener);
         assert!(first > 0 && second > 0 && first != second);
         assert_eq!(stack.accept(PID, listener), WOULD_BLOCK);
+        assert_eq!(stack.acceptable(), 0);
         assert_eq!(stack.accept(PID, first as u64), ERROR);
         assert_eq!(stack.accept(PID + 1, listener), INVALID);
 

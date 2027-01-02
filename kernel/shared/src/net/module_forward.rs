@@ -87,6 +87,10 @@ pub fn forward<T: Target>(number: u64, first: u64, second: u64, third: u64) -> O
     if !known {
         return None;
     }
+    // Programs look for connections after every news of the network.
+    if number == SYS_NET_ACCEPT && module_kernel::nothing_to_accept(T::current_id(), first) {
+        return Some(super::stack::WOULD_BLOCK as u64);
+    }
     if number == SYS_NET_INFO
         && T::network(|stack| stack.info().link) != super::stack::Link::Up as u32
     {

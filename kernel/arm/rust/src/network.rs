@@ -117,7 +117,7 @@ pub(crate) fn frame_sent() {
         mantos_core::net::module_kernel::reset_sent();
         unsafe { RESET_IN_FLIGHT = false };
     } else if mantos_core::net::module_kernel::active() {
-        mantos_core::net::module_kernel::frame_sent();
+        mantos_core::net::module_kernel::frame_sent::<crate::process::Pi>();
     }
 }
 

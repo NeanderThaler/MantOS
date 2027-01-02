@@ -966,7 +966,9 @@ pub const EVENT_NETWORK: u32 = 2;
 pub const EVENT_PROCESS: u32 = 4;
 pub const EVENT_MESSAGE: u32 = 8;
 pub const EVENT_OTHER: u32 = 16;
-pub const EVENT_ALL: u32 = 31;
+/// For the network module: frames of the adapter, and room for its own.
+pub const EVENT_FRAMES: u32 = 32;
+pub const EVENT_ALL: u32 = 63;
 
 /// Takes an unanswered Ctrl+C. The first call enables Ctrl+C handling.
 pub fn interrupted() -> bool {
