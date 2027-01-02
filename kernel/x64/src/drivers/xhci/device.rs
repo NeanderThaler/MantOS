@@ -1,13 +1,11 @@
 //! A USB device whose driver is not part of the controller: its control ring,
-//! its bulk endpoints and the transfers which wait for data. The kernel's Wi-Fi
-//! driver uses it, or a module through [`super::user`].
+//! its bulk endpoints and the transfers which wait for data. A module uses it
+//! through [`super::user`].
 //!
 //! A part of the [controller](super), whose ports and command ring it uses.
 
 use core::sync::atomic::{compiler_fence, Ordering};
 
-#[cfg(qca_firmware)]
-use mantos_core::usb::Setup;
 use mantos_core::usb::{Descriptors, Error};
 use mantos_core::usb_abi::{USB_ENDPOINTS, USB_TRANSFER_BYTES};
 
@@ -560,33 +558,6 @@ impl Controller {
         Ok(pending.as_ref().is_some_and(|transfer| transfer.result.is_none()))
     }
 
-    #[cfg(qca_firmware)]
-    fn send(&mut self, address: u8, data: &[u8]) -> Result<usize, Error> {
-        if data.is_empty() || data.len() > USB_TRANSFER_BYTES || address & 0x80 != 0 {
-            return Err(Error::Unsupported);
-        }
-        let endpoint = self.endpoint(address)?;
-        if endpoint.pending.is_some() {
-            return Err(Error::Transfer);
-        }
-        let buffer = endpoint.buffer;
-        for (offset, byte) in data.iter().enumerate() {
-            store(buffer, offset, *byte);
-        }
-        self.queue_out(address, data.len())?;
-        let start = timer::ticks();
-        loop {
-            self.poll_inner();
-            if let Some(moved) = self.take_sent(address)? {
-                return Ok(moved);
-            }
-            if timer::ticks().wrapping_sub(start) > TIME_LIMIT {
-                return Err(Error::Timeout);
-            }
-            core::hint::spin_loop();
-        }
-    }
-
     /// Queues the input buffer of this number.
     pub(super) fn post(&mut self, index: usize) -> Result<(), Error> {
         let device = self.device.as_mut().ok_or(Error::Disconnected)?;
@@ -645,60 +616,6 @@ impl Controller {
         Some((index, receive.buffers[index], result))
     }
 
-    /// What has arrived at an input endpoint, if anything. The buffer is then
-    /// queued again.
-    #[cfg(qca_firmware)]
-    fn receive(&mut self, address: u8, data: &mut [u8]) -> Result<Option<usize>, Error> {
-        self.listen(address)?;
-        self.poll_inner();
-        let Some((index, buffer, result)) = self.take_received() else {
-            return Ok(None);
-        };
-        let result = result.map(|moved| {
-            let moved = moved.min(data.len());
-            for (offset, byte) in data[..moved].iter_mut().enumerate() {
-                *byte = load(buffer, offset);
-            }
-            Some(moved)
-        });
-        self.post(index)?;
-        result
-    }
-
-    /// A vendor request of the kernel's driver.
-    #[cfg(qca_firmware)]
-    fn vendor_request(
-        &mut self,
-        request: u8,
-        value: u16,
-        index: u16,
-        data: &mut [u8],
-        input: bool,
-    ) -> Result<usize, Error> {
-        if data.len() > USB_TRANSFER_BYTES {
-            return Err(Error::Buffer);
-        }
-        let io = self.control_buffer().ok_or(Error::Disconnected)?;
-        let setup = Setup {
-            request_type: if input { 0xc0 } else { 0x40 },
-            request,
-            value,
-            index,
-        }
-        .bytes(data.len() as u16);
-        if !input {
-            for (offset, byte) in data.iter().enumerate() {
-                store(io, offset, *byte);
-            }
-        }
-        let actual = self.device_control(setup)?;
-        if input {
-            for (offset, byte) in data.iter_mut().enumerate().take(actual) {
-                *byte = load(io, offset);
-            }
-        }
-        Ok(actual)
-    }
 }
 
 impl Device {
@@ -722,92 +639,6 @@ impl Device {
             receive: Receive::EMPTY,
             waiting: None,
             broken: false,
-        }
-    }
-}
-
-/// Lets the kernel's driver use the controller, unless a module has the device.
-#[cfg(qca_firmware)]
-fn with_kernel<R>(
-    operation: impl FnOnce(&mut Controller) -> Result<R, Error>,
-) -> Result<R, Error> {
-    if !READY.load(Ordering::Acquire) || super::user::module().is_some() {
-        return Err(Error::Disconnected);
-    }
-    // The timer may be at the controller just now; it is done shortly.
-    let start = timer::ticks();
-    let _busy = loop {
-        match BusyGuard::new() {
-            Ok(guard) => break guard,
-            Err(error) if timer::ticks().wrapping_sub(start) > TIME_LIMIT => return Err(error),
-            Err(_) => core::hint::spin_loop(),
-        }
-    };
-    let controller = unsafe { &mut *core::ptr::addr_of_mut!(CONTROLLER) };
-    operation(controller.as_mut().ok_or(Error::Disconnected)?)
-}
-
-/// Adapter between the hardware-independent QCA protocols and this controller.
-#[cfg(qca_firmware)]
-pub struct QcaTransport;
-
-#[cfg(qca_firmware)]
-impl qca9377::Transport for QcaTransport {
-    type Error = Error;
-
-    fn control_out(
-        &mut self,
-        request: u8,
-        value: u16,
-        index: u16,
-        data: &[u8],
-    ) -> Result<usize, Error> {
-        if data.len() > USB_TRANSFER_BYTES {
-            return Err(Error::Buffer);
-        }
-        let mut buffer = [0u8; USB_TRANSFER_BYTES];
-        buffer[..data.len()].copy_from_slice(data);
-        with_kernel(|controller| {
-            controller.vendor_request(request, value, index, &mut buffer[..data.len()], false)
-        })
-    }
-
-    fn control_in(
-        &mut self,
-        request: u8,
-        value: u16,
-        index: u16,
-        data: &mut [u8],
-    ) -> Result<usize, Error> {
-        with_kernel(|controller| controller.vendor_request(request, value, index, data, true))
-    }
-
-    fn bulk_out(&mut self, endpoint: u8, data: &[u8]) -> Result<usize, Error> {
-        with_kernel(|controller| controller.send(endpoint, data))
-    }
-
-    fn try_bulk_in(&mut self, endpoint: u8, data: &mut [u8]) -> Result<Option<usize>, Error> {
-        with_kernel(|controller| controller.receive(endpoint, data))
-    }
-
-    fn pause(&mut self) {
-        pause(10);
-    }
-
-    fn now(&mut self) -> u64 {
-        timer::ticks()
-    }
-
-    fn bulk_in(&mut self, endpoint: u8, data: &mut [u8]) -> Result<usize, Error> {
-        let start = timer::ticks();
-        loop {
-            if let Some(length) = with_kernel(|controller| controller.receive(endpoint, data))? {
-                return Ok(length);
-            }
-            if timer::ticks().wrapping_sub(start) > TIME_LIMIT {
-                return Err(Error::Timeout);
-            }
-            core::hint::spin_loop();
         }
     }
 }

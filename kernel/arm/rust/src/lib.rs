@@ -5,6 +5,8 @@ pub mod board;
 pub mod boot_selection;
 pub use mantos_core::{block, fat32, filesystem, partition};
 pub mod card;
+#[cfg(any(test, feature = "sd-modules"))]
+pub mod card_modules;
 #[cfg(target_arch = "arm")]
 pub mod clock;
 #[cfg(target_arch = "arm")]
@@ -28,12 +30,15 @@ pub mod memory_map;
 pub mod mmio;
 #[cfg(target_arch = "arm")]
 pub mod native_card;
+// Both write to the card.
+#[cfg(not(feature = "sd-modules"))]
 pub mod native_log;
 #[cfg(target_arch = "arm")]
 pub mod network;
 #[cfg(any(test, all(target_arch = "arm", feature = "serial-network")))]
 mod serial_frame;
 pub mod platform;
+#[cfg(not(feature = "sd-modules"))]
 pub mod preallocated_log;
 #[cfg(any(target_arch = "arm", feature = "usb-thread"))]
 pub mod process;
@@ -41,13 +46,19 @@ pub mod process;
 pub mod random;
 #[cfg(target_arch = "arm")]
 pub mod sched;
+#[cfg(any(test, feature = "sd-speed"))]
+pub mod sd_speed;
 #[cfg(all(target_arch = "arm", not(feature = "tab")))]
 pub mod screen;
 #[cfg(all(target_arch = "arm", feature = "tab"))]
 #[path = "tab/picture.rs"]
 pub mod screen;
 pub mod sdhost;
-#[cfg(all(target_arch = "arm", feature = "usb-thread", not(feature = "serial-network")))]
+// Host builds leave out the adapter below and would report the crate as unused.
+use ::smsc95xx as _;
+// Only the system's USB thread with real USB calls it.
+#[cfg(any(target_arch = "arm", test))]
+#[allow(dead_code)]
 mod smsc95xx;
 pub mod spi;
 pub mod st7789;

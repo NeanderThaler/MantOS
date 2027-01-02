@@ -578,8 +578,7 @@ fn an_answer_is_not_left_until_the_next_tick() {
         sent: 0,
     };
     while network.now_us < 500_000 {
-        // The clock of the thread only knows ticks.
-        let now_ms = network.now_us / 10_000 * 10;
+        let now_ms = network.now_us / 1000;
         assert!(serve_network(None::<&mut Board>, &mut network, &mut stack, &mut state, now_ms));
         // One frame at a time, the next one after the answer.
         stack.outgoing = usize::from(stack.received == stack.sent);
@@ -589,10 +588,13 @@ fn an_answer_is_not_left_until_the_next_tick() {
     }
     assert!(stack.received > 300, "{} answers", stack.received);
 
-    let quiet = network.now_us / 1000 + 100;
+    // It stays awake for BUSY_MS after the last frame, and no longer.
+    let last = state.last_frame_ms.unwrap();
     (network.answer_us, stack.outgoing) = (None, 0);
-    assert!(serve_network(None::<&mut Board>, &mut network, &mut stack, &mut state, quiet));
-    assert!(!state.busy, "a quiet network keeps the thread awake");
+    for (after, busy) in [(BUSY_MS - 1, true), (BUSY_MS, false)] {
+        assert!(serve_network(None::<&mut Board>, &mut network, &mut stack, &mut state, last + after));
+        assert_eq!(state.busy, busy, "{after} ms after the last frame");
+    }
 }
 
 #[test]

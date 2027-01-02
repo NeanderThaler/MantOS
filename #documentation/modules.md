@@ -11,7 +11,7 @@ modules:
   - test-module
 ```
 
-Without this file there are no modules. A malformed file is logged and ignored. Programs are read from `/MantOS/kernel/current/NAME` and `/MantOS/kernel/fallback/NAME`. A fallback is copied into allocator-owned kernel pages at boot, once, so recovery does not need the disk. If only one version exists, that version is used.
+Without this file there are no modules; a new PC disk image lists `wifi`. A malformed file is logged and ignored. Programs are read from `/MantOS/kernel/current/NAME` and `/MantOS/kernel/fallback/NAME`. A fallback is copied into allocator-owned kernel pages at boot, once, so recovery does not need the disk. If only one version exists, that version is used.
 
 `mantos_sdk::module::reload()` reloads this file through syscall 82 operation 4. A null or empty path selects `/MantOS/conf/modules.yml`; the only accepted nonempty path is exactly `/MantOS/conf/modules.yml`. Every other path is rejected with `Error::InvalidArgument` before the file is read. The complete candidate must contain one `modules` list and pass the same name, duplicate and size checks as boot. A failed reload leaves the manager and processes unchanged. A valid reload starts added modules, stops removed modules, and keeps the process, state, deadlines and cached fallback of unchanged entries. It does not rewrite current or fallback files.
 
@@ -27,7 +27,7 @@ Use `mantos_sdk::service::Service::register_module("name")` instead of `Service:
 wifi: usb 057c:8602
 ```
 
-The module reaches it with [call 138](syscalls.md#usb-devices-for-modules-pc), wrapped by `mantos_sdk::usb::Device`. The kernel reads the file when it takes over the USB controller; a change needs a restart or a `kernel reload`. A file which is malformed or names more than one device is logged and ignored. While there is an entry, the kernel drives no USB device of its own beside keyboards, mice and storage, so its Wi-Fi driver does not start, also if the entry names another device. The AVM stick is still switched out of its storage mode; the entry names the number it has after that.
+The module reaches it with [call 138](syscalls.md#usb-devices-for-modules-pc), wrapped by `mantos_sdk::usb::Device`. The kernel reads the file when it takes over the USB controller; a change needs a restart or a `kernel reload`. A file which is malformed or names more than one device is logged and ignored. The AVM Wi-Fi stick is switched out of its storage mode by the kernel; the entry names the number it has after that. A new PC disk image gives it to the [module `wifi`](qca9377-firmware.md#the-module-pc).
 
 The module opens the device after it has reported ready. When its process ends, crashes or is replaced, the kernel stops the transfers, waits until the controller has released them, wipes the buffers and frees them; the next `open` resets the port first. Without that confirmation the device is not used again until a restart. Unplugging makes the calls answer "gone"; open again after it is plugged in, at any root port. A replacement candidate can open the device only once the old process has ended.
 
@@ -215,11 +215,13 @@ with `test-modules`, only `testmodule` files below `current/fallback`. It has no
 fixture does not change that path or add productive RAM/SD boot support. Real
 RAM/SD integration still requires a separate storage/boot adapter and validation.
 
+The Pi image built with `--sd-modules` reads only the modules from the card, not a kernel set; see [Raspberry Pi](raspberry-pi.md#modules-from-the-sd-card). It does not use `boot.st8` or the selection above.
+
 The shared selection logic is deliberately not wired into the ARM `system.rs`
 boot path or the PC update path. The isolated fixture is the only QEMU-tested
 path in this slice. The productive target blocker remains:
 the Pi `mantos-system` image is RAM-only and `tools/build/arm_build.py` checks that it contains
-no SD card code. Its `system.rs` embeds only the test modules below
+no SD card code without `--sd-modules`. Its `system.rs` embeds only the test modules below
 `current/fallback` when `test-modules` is enabled; it does not consume the new
 `kernel.sys`, `set.yml` or `modules.yml` files. A real SD installation therefore
 still needs a target storage/boot adapter and QEMU validation, followed by an

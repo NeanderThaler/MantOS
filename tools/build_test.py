@@ -7,6 +7,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent / "build"))
+import arm_build  # noqa: E402
 
 
 class FrontEndTest(unittest.TestCase):
@@ -55,6 +57,19 @@ class FrontEndTest(unittest.TestCase):
         self.assertNotIn("test-only", content)
         with self.assertRaises(ValueError):
             build.common.password_yml("short")
+
+    def test_pi_image_takes_no_sd_write_code(self):
+        host = "t mantos_arm_smoke::sdhost::SdHost<T>::"
+        read = host + "read_sector\n" + host + "write_sector_data\n"
+        arm_build.check_sd_code("image", read, True)
+        with self.assertRaises(SystemExit):
+            arm_build.check_sd_code("image", read, False)
+        for symbol in (host + "write_sector", host + "write_sector_checked",
+                       "t <mantos_arm_smoke::sdhost::Poll<T>>::write_data_block",
+                       "t mantos_arm_smoke::preallocated_log::PreallocatedLog<B>::append",
+                       "t mantos_arm_smoke::native_card::open"):
+            with self.assertRaises(SystemExit, msg=symbol):
+                arm_build.check_sd_code("image", read + symbol, True)
 
     def test_windows_paths_are_named_for_wsl(self):
         self.assertEqual(build.wsl_path(r"C:\a\b c"), "/mnt/c/a/b c")

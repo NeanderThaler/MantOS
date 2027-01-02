@@ -1,7 +1,8 @@
 //! MantOS on the Raspberry Pi. The default image runs `status` on the ST7789
 //! display, a web server and a shell on the network, while other programs come
 //! and go. The `hdmi-desktop` feature builds a separate image which starts the
-//! desktop on HDMI and keeps the ST7789 for other programs. Uses no storage.
+//! desktop on HDMI and keeps the ST7789 for other programs. Uses no storage,
+//! except that the feature `sd-modules` reads modules from the SD card.
 //!
 //! It runs for a limited time, because there is no keyboard to end it. Then the
 //! watchdog resets the board and Linux starts. The same happens within 12 seconds
@@ -16,6 +17,10 @@ use mantos_core::{runtime, settings};
 
 #[cfg(feature = "hdmi")]
 use mantos_arm_smoke::hdmi;
+#[cfg(all(feature = "sd-modules", not(feature = "sd-speed")))]
+use mantos_arm_smoke::card_modules;
+#[cfg(feature = "sd-speed")]
+use mantos_arm_smoke::sd_speed;
 #[cfg(feature = "usb-thread")]
 use mantos_arm_smoke::usb_files;
 use mantos_arm_smoke::{
@@ -402,9 +407,18 @@ pub extern "C" fn mantos_arm_entry(dtb: usize) -> ! {
         #[cfg(feature = "hdmi")]
         hdmi::initialize(dtb);
         network::configure(NETWORK, mac);
+        // The card driver starts with the caches off, and then needs memory.
+        #[cfg(all(feature = "sd-modules", not(feature = "sd-speed")))]
+        let card = card_modules::pi::find(dtb);
+        #[cfg(feature = "sd-speed")]
+        let speed = sd_speed::pi::find(dtb);
         if !memory::initialize(dtb) {
             fail(Stage::Board);
         }
+        #[cfg(all(feature = "sd-modules", not(feature = "sd-speed")))]
+        card_modules::pi::mount(card, &FILES);
+        #[cfg(feature = "sd-speed")]
+        sd_speed::pi::run(speed);
         interrupts::initialize();
         random::start();
         sched::spawn(first);

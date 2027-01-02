@@ -1,8 +1,9 @@
 #!/bin/bash
-# usage: board_build.sh WORKTREE [--address dhcp] [--shell] [--usb-diagnosis] [--test-modules] [--seconds N]
+# usage: board_build.sh WORKTREE [--address dhcp] [--shell] [--usb-diagnosis] [--test-modules] [--sd-speed] [--seconds N]
 # --shell shows a shell for a USB keyboard on the display, instead of the status.
 # --usb-diagnosis shows what USB does on the display if the network does not start.
 # --test-modules adds the test module; board_check.py then makes it crash and replaces it.
+# --sd-speed measures at boot how fast the card is read; board_check.py --sd-speed shows it.
 # --seconds is the time limit of the run, 60 if it is missing.
 # Builds the image of MantOS for the board and tests it in the emulator. The image and
 # the result go to target/board of the worktree. board_run.ps1 only takes checked images.

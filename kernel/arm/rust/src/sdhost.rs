@@ -6,6 +6,7 @@
 //! register-read budget otherwise.
 //!
 //! Writes are refused until [`SdHost::allow_writes`] names the exact sectors.
+//! The feature `sd-modules` does not compile the write code at all.
 //!
 //! Controller initialization does not discover or select a card. The optional
 //! `SdHostCardTransport` adapter issues command-only native-SD commands through
@@ -60,6 +61,8 @@ pub const SDHSTS_TRANSFER_ERROR_MASK: u32 =
 pub const SDHSTS_ERROR_MASK: u32 = SDHSTS_CMD_TIME_OUT | SDHSTS_TRANSFER_ERROR_MASK;
 
 pub const SDHCFG_WIDE_INT_BUS: u32 = 1 << 1;
+/// Four data lines to the card.
+pub const SDHCFG_WIDE_EXT_BUS: u32 = 1 << 2;
 pub const SDHCFG_SLOW_CARD: u32 = 1 << 3;
 pub const SDHCFG_DATA_IRPT_EN: u32 = 1 << 4;
 pub const SDHCFG_BUSY_IRPT_EN: u32 = 1 << 10;
@@ -82,15 +85,25 @@ use crate::card::{
     CMD8, CMD9,
 };
 
+pub const CMD6: u32 = 6;
+pub const CMD12: u32 = 12;
 pub const CMD17: u32 = 17;
+pub const CMD18: u32 = 18;
 pub const CMD17_LAUNCH: u32 = SDCMD_NEW_FLAG | SDCMD_READ_CMD | CMD17;
+#[cfg(not(feature = "sd-modules"))]
 pub const CMD24: u32 = 24;
+#[cfg(not(feature = "sd-modules"))]
 pub const CMD24_LAUNCH: u32 = SDCMD_NEW_FLAG | SDCMD_WRITE_CMD | CMD24;
+#[cfg(not(feature = "sd-modules"))]
 pub const CMD13: u32 = 13;
+#[cfg(not(feature = "sd-modules"))]
 pub const CMD13_LAUNCH: u32 = SDCMD_NEW_FLAG | CMD13;
 pub const R1_ERROR_MASK: u32 = 0xfff9_a000;
+#[cfg(not(feature = "sd-modules"))]
 pub const R1_READY_FOR_DATA: u32 = 1 << 8;
+#[cfg(not(feature = "sd-modules"))]
 pub const R1_STATE_MASK: u32 = 0xf << 9;
+#[cfg(not(feature = "sd-modules"))]
 pub const R1_STATE_TRANSFER: u32 = 4 << 9;
 
 /// Limit for one command or sector transfer on a clocked register interface.
@@ -100,9 +113,22 @@ pub const OPERATION_TIMEOUT_US: u32 = 1_000_000;
 const DEFAULT_SDTOUT: u32 = 0x00f0_0000;
 const RESET_STATUS_CLEAR: u32 = 0x7f8;
 const FIFO_THRESHOLD: u32 = 4;
+#[cfg(not(feature = "sd-modules"))]
 const SDDATA_FIFO_WORDS: usize = 16;
 const SDDATA_FIFO_PIO_BURST: usize = 8;
 const INITIAL_SDHCFG: u32 = SDHCFG_WIDE_INT_BUS | SDHCFG_SLOW_CARD;
+
+/// The clock of fast reads: the most a card takes without a switch to high speed.
+const FAST_HZ: u32 = 25_000_000;
+/// The clock after fast reads.
+pub const SAFE_HZ: u32 = 10_000_000;
+/// Sectors of one CMD18.
+const RUN_SECTORS: usize = 64;
+
+/// The divider of the core clock which gives at most `hz`.
+pub fn clock_divider(core_hz: u32, hz: u32) -> u32 {
+    core_hz.div_ceil(hz).clamp(2, SDCDIV_MAX_CDIV + 2)
+}
 
 /// Converts a controller offset to the boot controller's physical address.
 pub const fn register_address(offset: u32) -> u32 {
@@ -127,6 +153,7 @@ pub trait RegisterIo {
     }
 }
 
+#[cfg(not(feature = "sd-modules"))]
 /// The sectors a host may write, and the card address used to confirm them.
 #[derive(Clone, Copy)]
 struct WriteAccess {
@@ -189,6 +216,7 @@ pub struct WriteError {
 }
 
 impl WriteError {
+    #[cfg(not(feature = "sd-modules"))]
     fn before_launch(error: SdHostError) -> Self {
         Self {
             phase: WritePhase::BeforeLaunch,
@@ -197,6 +225,7 @@ impl WriteError {
         }
     }
 
+    #[cfg(not(feature = "sd-modules"))]
     fn command(error: SdHostError) -> Self {
         Self {
             phase: WritePhase::Command,
@@ -205,6 +234,7 @@ impl WriteError {
         }
     }
 
+    #[cfg(not(feature = "sd-modules"))]
     fn data_transfer(error: SdHostError) -> Self {
         Self {
             phase: WritePhase::DataTransfer,
@@ -213,6 +243,7 @@ impl WriteError {
         }
     }
 
+    #[cfg(not(feature = "sd-modules"))]
     fn completion(error: SdHostError) -> Self {
         Self {
             phase: WritePhase::Completion,
@@ -244,6 +275,13 @@ pub struct SdHost<T> {
     block_addressing: bool,
     max_polls: usize,
     initialized: bool,
+    /// The card and the controller use four data lines.
+    wide: bool,
+    /// The card address and core clock, while runs are read with CMD18.
+    fast: Option<(u16, u32)>,
+    /// Why fast reads were given up.
+    fallback: Option<SdHostError>,
+    #[cfg(not(feature = "sd-modules"))]
     write_access: Option<WriteAccess>,
 }
 
@@ -255,6 +293,10 @@ impl<T: RegisterIo> SdHost<T> {
             block_addressing,
             max_polls,
             initialized: false,
+            wide: false,
+            fast: None,
+            fallback: None,
+            #[cfg(not(feature = "sd-modules"))]
             write_access: None,
         }
     }
@@ -308,10 +350,14 @@ impl<T: RegisterIo> SdHost<T> {
         validate_geometry(sector_count, block_addressing)?;
         self.sector_count = sector_count;
         self.block_addressing = block_addressing;
-        self.write_access = None;
+        #[cfg(not(feature = "sd-modules"))]
+        {
+            self.write_access = None;
+        }
         Ok(())
     }
 
+    #[cfg(not(feature = "sd-modules"))]
     /// Permits writes to `count` sectors from `first_lba`, replacing any earlier
     /// permission. Every other write fails before a register is touched.
     pub fn allow_writes(
@@ -354,6 +400,7 @@ impl<T: RegisterIo> SdHost<T> {
         F: FnMut(),
     {
         self.initialized = false;
+        (self.wide, self.fast, self.fallback) = (false, None, None);
         write_register(&mut self.io, SDVDD, 0)?;
         write_register(&mut self.io, SDCMD, 0)?;
         write_register(&mut self.io, SDARG, 0)?;
@@ -397,6 +444,125 @@ impl<T: RegisterIo> SdHost<T> {
         write_register(&mut self.io, SDTOUT, clock_hz / 2)
     }
 
+    /// Like [`set_clock_divider`](Self::set_clock_divider), for at most `hz`
+    /// from a core clock of `core_hz`.
+    pub fn set_clock(&mut self, core_hz: u32, hz: u32) -> Result<(), SdHostError> {
+        if !self.initialized {
+            return Err(SdHostError::NotInitialized);
+        }
+        let divider = clock_divider(core_hz, hz);
+        write_register(&mut self.io, SDCDIV, divider - 2)?;
+        write_register(&mut self.io, SDTOUT, core_hz / divider / 2)
+    }
+
+    fn config(&self) -> u32 {
+        INITIAL_SDHCFG | if self.wide { SDHCFG_WIDE_EXT_BUS } else { 0 }
+    }
+
+    /// Uses four data lines, or one: ACMD6, then the controller follows. The
+    /// card forgets this at its next reset.
+    pub fn set_bus_width(&mut self, rca: u16, wide: bool) -> Result<(), SdHostError> {
+        let mut poll = Poll::new(&mut self.io, self.max_polls);
+        poll.command(CMD55.into(), u32::from(rca) << 16, 0)?;
+        poll.command(CMD6, if wide { 2 } else { 0 }, 0)?;
+        self.wide = wide;
+        let config = self.config();
+        write_register(&mut self.io, SDHCFG, config)
+    }
+
+    /// Reads with four data lines at 25 MHz, and runs of sectors with CMD18,
+    /// from now on. On an error, and on the first later one, it returns to one
+    /// line at 10 MHz with CMD17; [`fallback`](Self::fallback) then tells why.
+    pub fn use_fast_reads(&mut self, rca: u16, core_hz: u32) -> Result<(), SdHostError> {
+        self.fast = Some((rca, core_hz));
+        let result = self
+            .set_bus_width(rca, true)
+            .and_then(|()| self.set_clock(core_hz, FAST_HZ));
+        if let Err(error) = result {
+            self.fallback = Some(error);
+            self.use_safe_reads();
+        }
+        result
+    }
+
+    /// Ends fast reads. Does nothing if they are not in use.
+    pub fn use_safe_reads(&mut self) {
+        let Some((rca, core_hz)) = self.fast.take() else {
+            return;
+        };
+        let _ = self.set_clock(core_hz, SAFE_HZ);
+        // If the card does not answer, both sides keep the lines they use.
+        let _ = self.set_bus_width(rca, false);
+    }
+
+    pub fn fallback(&self) -> Option<SdHostError> {
+        self.fallback
+    }
+
+    /// Ends a transfer which failed, so that the next command can be sent.
+    pub fn stop(&mut self) {
+        let config = self.config();
+        let mut poll = Poll::new(&mut self.io, self.max_polls);
+        let _ = poll.command(CMD12, 0, SDCMD_BUSYWAIT);
+        let _ = poll.write(SDHCFG, config);
+        if let Ok(edm) = poll.read(SDEDM) {
+            if !matches!(edm & SDEDM_FSM_MASK, SDEDM_FSM_IDENTMODE | SDEDM_FSM_DATAMODE) {
+                let _ = poll.write(SDEDM, edm | SDEDM_FORCE_DATA_MODE);
+            }
+        }
+        if let Ok(status) = poll.read(SDHSTS) {
+            let _ = poll.write(SDHSTS, status);
+        }
+    }
+
+    /// One reading command for all sectors of `buffer`: CMD17 for one sector,
+    /// or CMD18 and CMD12. `buffer` may be partly changed on an error.
+    pub fn read_command(
+        &mut self,
+        command: u32,
+        lba: u64,
+        buffer: &mut [u8],
+    ) -> Result<(), SdHostError> {
+        let blocks = buffer.len() / SECTOR_SIZE;
+        if !matches!(command, CMD17 | CMD18)
+            || blocks == 0
+            || buffer.len() % SECTOR_SIZE != 0
+            || (command == CMD17 && blocks != 1)
+            || blocks > u16::MAX as usize
+        {
+            return Err(SdHostError::InvalidBufferLength);
+        }
+        let argument = self.validate_sector(lba, SECTOR_SIZE)?;
+        if lba + blocks as u64 > self.sector_count {
+            return Err(SdHostError::OutOfBounds);
+        }
+        if !self.initialized {
+            return Err(SdHostError::NotInitialized);
+        }
+
+        let config = self.config();
+        let mut poll = Poll::new(&mut self.io, self.max_polls);
+        poll.check_idle_state()?;
+        poll.wait_command_idle()?;
+        poll.clear_errors()?;
+        poll.write(SDHCFG, config | SDHCFG_DATA_IRPT_EN | SDHCFG_BUSY_IRPT_EN)?;
+        poll.write(SDHBCT, SECTOR_SIZE as u32)?;
+        poll.write(SDHBLC, blocks as u32)?;
+        poll.launch(command, argument, SDCMD_READ_CMD)?;
+        poll.read_data_block(buffer)?;
+        let status = poll.read(SDHSTS)?;
+        if status & SDHSTS_ERROR_MASK != 0 {
+            return Err(status_error(0, status));
+        }
+        if command == CMD18 {
+            poll.command(CMD12, 0, SDCMD_BUSYWAIT)?;
+        }
+        // bcm2835_finish_data disables the transfer interrupts before the
+        // final EDM wait.
+        poll.write(SDHCFG, config)?;
+        poll.wait_transfer_complete()
+    }
+
     /// Reads one 512-byte sector with CMD17, returning only after the controller
     /// transfer completes. The output is staged and is unchanged on every error.
     ///
@@ -405,59 +571,15 @@ impl<T: RegisterIo> SdHost<T> {
     /// and the FSM is validated on the short-FIFO path. No card discovery is
     /// issued.
     pub fn read_sector(&mut self, lba: u64, buffer: &mut [u8]) -> Result<(), SdHostError> {
-        let argument = self.validate_sector(lba, buffer.len())?;
-        if !self.initialized {
-            return Err(SdHostError::NotInitialized);
-        }
-
-        let mut poll = Poll::new(&mut self.io, self.max_polls);
-        poll.check_idle_state()?;
-        poll.wait_command_idle()?;
-        let status = poll.read(SDHSTS)?;
-        if status & SDHSTS_ERROR_MASK != 0 {
-            // bcm2835_send_command clears stale errors by writing the status
-            // value back; normal interrupt bits are not cleared here.
-            poll.write(SDHSTS, status)?;
-        }
-        poll.write(
-            SDHCFG,
-            INITIAL_SDHCFG | SDHCFG_DATA_IRPT_EN | SDHCFG_BUSY_IRPT_EN,
-        )?;
-        poll.write(SDHBCT, SECTOR_SIZE as u32)?;
-        poll.write(SDHBLC, 1)?;
-        poll.write(SDARG, argument)?;
-        poll.write(SDCMD, CMD17_LAUNCH)?;
-
-        let command = poll.wait_command()?;
-        let status = poll.read(SDHSTS)?;
-        if command & SDCMD_FAIL_FLAG != 0 {
-            // bcm2835_finish_command clears only the error bits on failure.
-            poll.write(SDHSTS, SDHSTS_ERROR_MASK)?;
-            return Err(status_error(command, status));
-        }
-        if status & SDHSTS_ERROR_MASK != 0 {
-            return Err(status_error(command, status));
-        }
-        let response = poll.read(SDRSP0)?;
-        if response & R1_ERROR_MASK != 0 {
-            return Err(SdHostError::ResponseFailed(response));
-        }
-
+        self.validate_sector(lba, buffer.len())?;
         let mut staged = [0u8; SECTOR_SIZE];
-        poll.read_data_block(&mut staged)?;
-        let status = poll.read(SDHSTS)?;
-        if status & SDHSTS_ERROR_MASK != 0 {
-            return Err(status_error(0, status));
-        }
-        // bcm2835_finish_data disables the transfer interrupts before the
-        // final EDM wait.
-        poll.write(SDHCFG, INITIAL_SDHCFG)?;
-        poll.wait_transfer_complete()?;
+        self.read_command(CMD17, lba, &mut staged)?;
 
         buffer.copy_from_slice(&staged);
         Ok(())
     }
 
+    #[cfg(not(feature = "sd-modules"))]
     /// Writes one 512-byte sector with CMD24 and PIO, returning only after the
     /// controller completes the write. Validation happens before any register
     /// access. As with reads, every polling loop shares the configured budget.
@@ -472,6 +594,7 @@ impl<T: RegisterIo> SdHost<T> {
             .map_err(|failure| failure.error)
     }
 
+    #[cfg(not(feature = "sd-modules"))]
     /// Performs a CMD24 write and reports where an error occurred.
     ///
     /// `BeforeLaunch` errors occur before the launch register write is attempted
@@ -484,6 +607,9 @@ impl<T: RegisterIo> SdHost<T> {
     /// status/completion errors report `Unknown`, since a timeout does not prove
     /// either commit or rollback. A successful return means the controller
     /// completion sequence finished, not that power-loss atomicity is guaranteed.
+    // Every CMD24 goes through here. Never inlined, so that the builder finds its
+    // name in an image which must not write the card.
+    #[inline(never)]
     pub fn write_sector_checked(&mut self, lba: u64, buffer: &[u8]) -> CheckedWriteResult {
         let argument = self
             .validate_sector(lba, buffer.len())
@@ -496,6 +622,7 @@ impl<T: RegisterIo> SdHost<T> {
             _ => return Err(WriteError::before_launch(SdHostError::WriteNotAllowed)),
         };
 
+        let config = self.config();
         let mut poll = Poll::new(&mut self.io, self.max_polls);
         let mut phase = WritePhase::BeforeLaunch;
         let result = (|| -> Result<(), SdHostError> {
@@ -505,10 +632,7 @@ impl<T: RegisterIo> SdHost<T> {
             if status & SDHSTS_ERROR_MASK != 0 {
                 poll.write(SDHSTS, status)?;
             }
-            poll.write(
-                SDHCFG,
-                INITIAL_SDHCFG | SDHCFG_DATA_IRPT_EN | SDHCFG_BUSY_IRPT_EN,
-            )?;
+            poll.write(SDHCFG, config | SDHCFG_DATA_IRPT_EN | SDHCFG_BUSY_IRPT_EN)?;
             poll.write(SDHBCT, SECTOR_SIZE as u32)?;
             poll.write(SDHBLC, 1)?;
             poll.write(SDARG, argument)?;
@@ -542,10 +666,7 @@ impl<T: RegisterIo> SdHost<T> {
             // bcm2835_finish_data clears DATA/BLOCK interrupts but retains
             // BUSY_IRPT_EN before the final write-FSM wait. CMD24 is R1, not
             // R1B, so no BUSYWAIT flag or separate busy-command wait is added.
-            poll.write(
-                SDHCFG,
-                INITIAL_SDHCFG | SDHCFG_BUSY_IRPT_EN,
-            )?;
+            poll.write(SDHCFG, config | SDHCFG_BUSY_IRPT_EN)?;
             poll.wait_write_complete()?;
             // The controller is idle before the card is: it may still be
             // programming, and would reject the next read.
@@ -584,6 +705,30 @@ impl<T: RegisterIo> BlockDevice for SdHost<T> {
 
     fn read_sector_data(&mut self, lba: u64, buffer: &mut Sector) -> Result<(), BlockError> {
         self.read_sector(lba, buffer).map_err(map_host_error)
+    }
+
+    fn read_sectors(&mut self, lba: u64, buffer: &mut [u8]) -> Result<(), BlockError> {
+        if buffer.is_empty() || buffer.len() % SECTOR_SIZE != 0 {
+            return Err(BlockError::InvalidBufferLength);
+        }
+        for (number, run) in buffer.chunks_mut(RUN_SECTORS * SECTOR_SIZE).enumerate() {
+            let lba = lba + (number * RUN_SECTORS) as u64;
+            if self.fast.is_some() {
+                match self.read_command(CMD18, lba, run) {
+                    Ok(()) => continue,
+                    Err(error) => {
+                        self.fallback = Some(error);
+                        self.stop();
+                        self.use_safe_reads();
+                    }
+                }
+            }
+            for (index, sector) in run.chunks_mut(SECTOR_SIZE).enumerate() {
+                self.read_sector(lba + index as u64, sector)
+                    .map_err(map_host_error)?;
+            }
+        }
+        Ok(())
     }
 
     fn write_sector_data(&mut self, _lba: u64, _buffer: &Sector) -> Result<(), BlockError> {
@@ -1104,6 +1249,54 @@ impl<'a, T: RegisterIo> Poll<'a, T> {
         }
     }
 
+    fn clear_errors(&mut self) -> Result<(), SdHostError> {
+        let status = self.read(SDHSTS)?;
+        if status & SDHSTS_ERROR_MASK != 0 {
+            // bcm2835_send_command clears stale errors by writing the status
+            // value back; normal interrupt bits are not cleared here.
+            self.write(SDHSTS, status)?;
+        }
+        Ok(())
+    }
+
+    /// Sends a command with a short response and checks it. With
+    /// [`SDCMD_BUSYWAIT`], also waits until the card is no longer busy.
+    fn command(&mut self, number: u32, argument: u32, flags: u32) -> Result<(), SdHostError> {
+        self.wait_command_idle()?;
+        self.clear_errors()?;
+        self.launch(number, argument, flags)
+    }
+
+    /// [`command`](Self::command) for a controller which is already idle and
+    /// has no stale errors.
+    fn launch(&mut self, number: u32, argument: u32, flags: u32) -> Result<(), SdHostError> {
+        if flags & SDCMD_BUSYWAIT != 0 {
+            self.write(SDHSTS, SDHSTS_BUSY_IRPT)?;
+        }
+        self.write(SDARG, argument)?;
+        self.write(SDCMD, SDCMD_NEW_FLAG | flags | number)?;
+        let command = self.wait_command()?;
+        let status = self.read(SDHSTS)?;
+        if command & SDCMD_FAIL_FLAG != 0 {
+            // bcm2835_finish_command clears only the error bits on failure.
+            self.write(SDHSTS, SDHSTS_ERROR_MASK)?;
+            return Err(status_error(command, status));
+        }
+        if status & SDHSTS_ERROR_MASK != 0 {
+            return Err(status_error(command, status));
+        }
+        let response = self.read(SDRSP0)?;
+        if response & R1_ERROR_MASK != 0 {
+            return Err(SdHostError::ResponseFailed(response));
+        }
+        if flags & SDCMD_BUSYWAIT != 0 {
+            while self.read(SDHSTS)? & SDHSTS_BUSY_IRPT == 0 {}
+            self.write(SDHSTS, SDHSTS_BUSY_IRPT)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(not(feature = "sd-modules"))]
     fn wait_card_ready(&mut self, card_rca: u16) -> Result<(), SdHostError> {
         loop {
             self.wait_command_idle()?;
@@ -1155,6 +1348,7 @@ impl<'a, T: RegisterIo> Poll<'a, T> {
         Ok(())
     }
 
+    #[cfg(not(feature = "sd-modules"))]
     fn write_data_block(&mut self, mut input: &[u8]) -> Result<(), SdHostError> {
         let mut remaining = input.len() / 4;
         while remaining != 0 {
@@ -1203,6 +1397,7 @@ impl<'a, T: RegisterIo> Poll<'a, T> {
         }
     }
 
+    #[cfg(not(feature = "sd-modules"))]
     fn wait_write_complete(&mut self) -> Result<(), SdHostError> {
         loop {
             let edm = self.read(SDEDM)?;

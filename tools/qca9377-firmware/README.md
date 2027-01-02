@@ -2,7 +2,7 @@
 
 This directory contains **license and notice references only**, not firmware
 binaries. The AVM driver archive, extracted `fwuAC430mu_*` files, converted
-`firmware.bin`/`board.bin`, and kernels containing them remain outside the MantOS
+`firmware.bin`/`board.bin`, and disk images containing them remain outside the MantOS
 repository.
 
 The converter uses the official AVM FRITZ!WLAN USB Stick AC 430 MU-MIMO Windows
@@ -19,5 +19,5 @@ and [notice](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firm
 have their own component-specific conditions; a BSD-style paragraph in a notice
 does not license every file in a blob.
 
-Keep proprietary binaries and firmware-containing kernels local. Review the
+Keep proprietary binaries and firmware-containing disk images local. Review the
 applicable terms and obtain permission before redistributing them.

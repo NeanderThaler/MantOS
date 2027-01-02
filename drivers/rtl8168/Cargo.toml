@@ -1,0 +1,12 @@
+[package]
+name = "mantos-rtl8168"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "rtl8168"
+path = "src/lib.rs"
+
+[dependencies]
+mantos-core = { path = "../../kernel/shared" }

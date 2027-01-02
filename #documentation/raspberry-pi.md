@@ -11,6 +11,36 @@ A USB stick with one FAT32 MBR partition appears at `/usb`; it is not below `/Ma
 
 There is no serial console. Tests use the ACT LED, packets and the SD log. Human-readable kernel text is retained in memory and can be read with `msh`'s `log` or `log -f` command, and on an HDMI monitor. Build and emulate first. A board run needs the rules and the manual procedure below.
 
+## Modules from the SD card
+
+An image built with `python3 tools/build/arm_build.py --system --sd-modules NAME...` runs these [modules](modules.md) from `/MantOS/kernel/current` and `/MantOS/kernel/fallback` on partition p3 (FAT32). It is tried neither on the board nor in the emulator yet. Each folder needs a `modules.yml` with version, size and SHA-256 of each module, in the format of the PC's kernel sets; `set.yml` and `kernel.sys` are not needed, as the Pi starts its kernel elsewhere. A folder with a missing or damaged module is not used at all, so the other one serves.
+
+The card is read into memory once at boot, before programs start, and is not used again. No code which writes the card is compiled into this image, and the builder refuses the image if it finds some. Finding the card and reading it get 4 seconds; then the watchdog is refreshed once and the boot goes on, with or without the modules. The messages start with `sd:` in the `log`. Data is read with 4 bits at 25 MHz, and runs of sectors with CMD18; on the first error it goes on with 1 bit at 10 MHz and CMD17, and the log says why. The [driver](../kernel/arm/rust/src/sdhost.rs) does this for every reader. The normal image has no SD card code.
+
+A board run needs the module files on p3. Putting them there writes to the card, which the rules below allow only after asking.
+
+## How fast the card is read
+
+An image built with `--sd-speed` reads 256 KiB from sector 32768 at several clocks up to 25 MHz, with 1 and 4 data bits, single (CMD17) and multiple blocks (CMD18), twice each, and stops at the first wrong byte. It sends no command which writes, and the builder refuses write code in it. The result is in the `log` in lines which start with `sdspeed:`.
+
+Measured on the board on 2027-01-02, with a core clock of 250 MHz. Both reads of each setting gave the same data:
+
+| Clock and width | Command | Read | Speed |
+|---|---|---|---|
+| 400 kHz, 1 bit | CMD17 | 32 KiB | 45 KB/s |
+| 400 kHz, 1 bit | CMD18 | 32 KiB | 49 KB/s |
+| 10 MHz, 1 bit | CMD17 | 256 KiB | 461 KB/s |
+| 10 MHz, 1 bit | CMD18 | 256 KiB | 1.2 MB/s |
+| 25 MHz, 1 bit | CMD18 | 256 KiB | 2.9 MB/s |
+| 25 MHz, 4 bit | CMD17 | 256 KiB | 0.7 MB/s |
+| 25 MHz, 4 bit | CMD18 | 256 KiB | 9.9 MB/s |
+
+Reading with CMD18, 4 bits and 25 MHz was 21 times as fast as CMD17 at 10 MHz, so the [module loader](#modules-from-the-sd-card) now uses the former. One card and one run; other cards can differ.
+
+```sh
+board_build.sh WORKTREE --address dhcp --sd-speed   # then board_run.ps1 and board_check.py --sd-speed
+```
+
 ## HDMI kernel console
 
 The `mantos-system` image mirrors the shared 16 KiB kernel text log to HDMI: 120 columns and `height / 16` rows (at most 37) of the 8×16 Spleen font, light grey on black. Row 0 stays fixed and shows the MantOS version, available memory in MB and elapsed ticks; later rows wrap and scroll. The ST7789 status display continues to work independently. Other images do not enable HDMI. Firmware refusals are written to the log, and MantOS continues without an HDMI thread.
@@ -321,6 +351,14 @@ One run of one minute with the image `854db463e3e1` (551,236 bytes), made with t
 ### Shell on the display and the new USB thread (2026-12-23; failed)
 
 One run of one minute with the image `154adce1087b` (642,860 bytes). The shell appeared on the display. MantOS did not appear in the network, although the emulated Pi had passed all checks. The new USB thread serves the network chip and the keyboard, so the keyboard probably did not work either; nobody typed. Linux came back after 246 seconds as usual, and the card was unchanged. The image with the hash `854db463e3e1` is the last one with a working network.
+
+### Card speed on the board (2027-01-02; passed)
+
+One run of one minute with the image `e69eb6e3fd66` (1,973,336 bytes), built with `--sd-speed`. All 7 settings read the same data, and the speeds are in [How fast the card is read](#how-fast-the-card-is-read). Linux answered after 186 seconds. Boot files, partition table and p3 were unchanged.
+
+### Fast reads in the driver on the board (2027-01-02; passed)
+
+One run of one minute with the image `a7eb059f4354` (1,974,496 bytes), built with `--sd-speed`, after the speed test had changed to use the [driver](../kernel/arm/rust/src/sdhost.rs) for all reads. All 7 settings read the same data as in the run before. CMD18 with 4 bits at 25 MHz gave 8.6 MB/s through the driver, against 9.9 MB/s with the test's own code before; the other settings were unchanged. Linux answered after 188 seconds. Boot files, partition table and p3 were unchanged. The module loader itself has not run on the board, as the card holds no module files.
 
 ## Lessons
 
