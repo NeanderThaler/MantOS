@@ -39,6 +39,7 @@ bench = false
 [[bin]]
 name = "mantos-system"
 path = "src/system.rs"
+required-features = ["sd-read"]
 test = false
 bench = false
 
@@ -70,9 +71,11 @@ usb-thread = []
 # Show USB diagnostics on the ST7789 if the network does not start.
 usb-diagnosis = ["dep:rtl8188cus"]
 test-modules = []
-# Reads modules from partition p3 of the SD card. No code which writes the card is compiled.
-sd-modules = []
-# Measures how fast the SD card is read, instead of loading modules. Only reads.
+# The system images read their programs from the SD card. No code which writes the card is compiled.
+sd-read = []
+# Also reads modules from partition p3 of the card.
+sd-modules = ["sd-read"]
+# Measures how fast the SD card is read, before the programs. Only reads.
 sd-speed = ["sd-modules"]
 # Allows the USB-storage diagnostic to write one sector. Never enable in the normal image.
 usb-storage-write = []

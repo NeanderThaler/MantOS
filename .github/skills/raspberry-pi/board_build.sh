@@ -12,7 +12,7 @@ tree=$(realpath "$1") || exit 1
 shift
 out=$tree/target/board
 mkdir -p "$out"
-rm -f "$out"/*
+rm -rf "$out"/*
 # The owner can choose the password with MANTOS_PASSWORD=... in the .env file of the main
 # folder. Otherwise each image gets a random one, which board_check.py reads.
 settings=$(dirname "$tree")/MantOS/.env
@@ -33,4 +33,7 @@ cat "$out/check.txt"
 [ $result = 0 ] || tail -30 "$out/errors.txt"
 # A program of several MiB, which board_check.py sends to the board.
 cp "$CARGO_TARGET_DIR/program-build/armv6-none-eabi/release/largetest" "$out/"
+# The programs of the image, which belong in MantOS/programs of partition p3.
+folder=$(sed -n 's/^ *folder: "\(.*\)",$/\1/p' "$CARGO_TARGET_DIR/kernel/programs/program_set.rs")
+mkdir -p "$out/card/$folder" && cp "$CARGO_TARGET_DIR/kernel/card/$folder"/* "$out/card/$folder/"
 cp "$CARGO_TARGET_DIR/kernel/armv6-none-eabi/mantos-system.bin" "$out/" && exit $result

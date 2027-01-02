@@ -218,9 +218,8 @@ unsafe fn show_row(y: usize) -> Result<(), DriverError> {
         .write_rect(rect, changed)
 }
 
-#[cfg(feature = "usb-diagnosis")]
-/// Shows the latest USB diagnostic lines without requiring a process to own the screen.
-pub fn usb_diagnosis(text: &[u8]) {
+/// Shows lines of the kernel without requiring a process to own the screen.
+pub fn text(text: &[u8]) {
     static FONT: &[u8; 3072] = include_bytes!("../../../shared/assets/spleen-8x16.dat");
     let canvas = unsafe { &*addr_of!(CANVAS) };
     canvas.fill(canvas.bounds(), 0);

@@ -3,7 +3,7 @@
 
 use core::fmt::Write;
 
-use mantos_core::block::{BlockDevice, BlockError, Sector, SECTOR_SIZE};
+use mantos_core::block::BlockDevice;
 use mantos_core::fat32::Fat32;
 use mantos_core::files::{RamEntry, RamEntryKind};
 use mantos_core::kernel_sets::{
@@ -11,55 +11,14 @@ use mantos_core::kernel_sets::{
 };
 use mantos_core::modules::MAX_IMAGE;
 
+use crate::card_programs::{Limited, Memory};
+
 /// Partition p3, counted from zero.
 const PARTITION: usize = 2;
 const FOLDERS: [Folder; 2] = [Folder::Current, Folder::Fallback];
 /// Entries of the root and of `MantOS`, with the one which is added.
 const PLACES: usize = 8;
 const EMPTY: RamEntry<'static> = RamEntry::file("", &[]);
-/// Sectors which are read between two looks at the time.
-const PART: usize = 64;
-
-/// Memory for the modules. It is kept as long as the kernel runs.
-pub trait Memory {
-    fn allocate(&mut self, length: usize) -> Option<&'static mut [u8]>;
-    /// Takes back a block of a folder which was refused.
-    fn free(&mut self, block: &'static mut [u8]);
-}
-
-/// A card which fails every read once its time is over, however little each
-/// read takes.
-struct Limited<'a, B, C> {
-    device: B,
-    clock: &'a mut C,
-    started: u32,
-    limit: u32,
-}
-
-impl<B: BlockDevice, C: FnMut() -> u32> BlockDevice for Limited<'_, B, C> {
-    fn sector_count(&self) -> u64 {
-        self.device.sector_count()
-    }
-
-    fn read_sector_data(&mut self, lba: u64, buffer: &mut Sector) -> Result<(), BlockError> {
-        if (self.clock)().wrapping_sub(self.started) >= self.limit {
-            return Err(BlockError::ReadFailed);
-        }
-        self.device.read_sector_data(lba, buffer)
-    }
-
-    /// Passes runs on, so that the card can send them with one command. The
-    /// time is checked between the parts.
-    fn read_sectors(&mut self, lba: u64, buffer: &mut [u8]) -> Result<(), BlockError> {
-        for (number, part) in buffer.chunks_mut(PART * SECTOR_SIZE).enumerate() {
-            if (self.clock)().wrapping_sub(self.started) >= self.limit {
-                return Err(BlockError::ReadFailed);
-            }
-            self.device.read_sectors(lba + (number * PART) as u64, part)?;
-        }
-        Ok(())
-    }
-}
 
 /// The tables of the files which the modules become. Static, as the file system
 /// of the kernel borrows them.
@@ -88,7 +47,7 @@ impl CardFiles {
     /// `clock` after `started`.
     pub fn load<B: BlockDevice, C: FnMut() -> u32>(
         &'static mut self,
-        device: B,
+        device: &mut B,
         mut clock: C,
         started: u32,
         limit: u32,
@@ -203,124 +162,45 @@ fn read_folder(
     Ok(count)
 }
 
-/// The card of the Pi, and its memory.
-#[cfg(target_arch = "arm")]
-pub mod pi {
-    use core::fmt::Write;
-    use core::ptr::{addr_of_mut, write_volatile};
+/// The card of the Pi.
+#[cfg(all(target_arch = "arm", feature = "sd-modules"))]
+mod pi {
+    use mantos_core::files::RamEntry;
 
-    use mantos_core::block::{BlockDevice, BlockError, Sector};
-    use mantos_core::files::{RamEntry, RamFileSystem};
+    use super::CardFiles;
+    use crate::{board, card_programs::FileMemory, console, mmio::Mmio, sdhost::SdHost};
 
-    use super::{CardFiles, Memory};
-    use crate::{
-        board, console, memory,
-        mmio::Mmio,
-        native_card::{self, native_log_feed_watchdog},
-        process,
-        sdhost::{SdHost, SAFE_HZ},
-    };
-
-    /// For finding the card and reading from it. With the 2 s at most of finding
-    /// it and the boot before, this stays below the 12 s of the watchdog.
+    /// For reading both folders. With the boot before, this stays below the
+    /// 12 s of the watchdog.
     const LIMIT_US: u32 = 4_000_000;
 
     static mut FILES: CardFiles = CardFiles::new();
 
-    pub struct Card {
-        host: SdHost<Mmio>,
-        started: u32,
-    }
-
-    /// Finds the card. `None` leaves the system without its modules.
+    /// `image` with the modules of the card in `/MantOS/kernel`, or `image`
+    /// if there are none.
     ///
     /// # Safety
-    /// As for [`native_card::initialize`].
-    pub unsafe fn find(dtb: usize) -> Option<Card> {
-        let started = board::now();
-        let core_hz = native_card::core_clock();
-        let found = native_card::initialize(dtb, memory::MEMORY_START as u64);
-        let card = match found {
-            Ok((mut host, card)) => host.set_clock(core_hz, SAFE_HZ).ok().map(|()| {
-                // A card which refuses is read slowly; `mount` tells why.
-                let _ = host.use_fast_reads(card.rca, core_hz);
-                Card { host, started }
-            }),
-            Err(_) => None,
-        };
-        if card.is_none() {
-            console::write(b"sd: no card\n");
-        }
-        board::drain();
-        card
-    }
-
-    /// The host stays with us, so that it can be asked afterwards.
-    struct Borrowed<'a>(&'a mut SdHost<Mmio>);
-
-    impl BlockDevice for Borrowed<'_> {
-        fn sector_count(&self) -> u64 {
-            self.0.sector_count()
-        }
-
-        fn read_sector_data(&mut self, lba: u64, buffer: &mut Sector) -> Result<(), BlockError> {
-            self.0.read_sector_data(lba, buffer)
-        }
-
-        fn read_sectors(&mut self, lba: u64, buffer: &mut [u8]) -> Result<(), BlockError> {
-            self.0.read_sectors(lba, buffer)
-        }
-    }
-
-    struct Pages;
-
-    impl Memory for Pages {
-        fn allocate(&mut self, length: usize) -> Option<&'static mut [u8]> {
-            let block = memory::allocate_file(length)?;
-            // SAFETY: The block is this long and belongs to nobody else.
-            unsafe {
-                block.write_bytes(0, length);
-                Some(core::slice::from_raw_parts_mut(block, length))
-            }
-        }
-
-        fn free(&mut self, block: &'static mut [u8]) {
-            memory::free_file(block.as_mut_ptr(), block.len());
-        }
-    }
-
-    /// Adds the modules of the card to the files of `image`.
-    ///
-    /// # Safety
-    /// Call once at boot, after [`memory::initialize`] and before the first
-    /// program starts.
-    pub unsafe fn mount(card: Option<Card>, image: &'static [RamEntry<'static>]) {
-        if let Some(Card { mut host, started }) = card {
-            board::drain();
-            let files = (*addr_of_mut!(FILES)).load(
-                Borrowed(&mut host),
+    /// Call once, before the first program starts.
+    pub unsafe fn add_from(
+        host: &mut SdHost<Mmio>,
+        image: &'static [RamEntry<'static>],
+    ) -> &'static [RamEntry<'static>] {
+        (*core::ptr::addr_of_mut!(FILES))
+            .load(
+                host,
                 board::now,
-                started,
+                board::now(),
                 LIMIT_US,
-                &mut Pages,
+                &mut FileMemory,
                 image,
                 &mut console::Console,
-            );
-            if let Some(error) = host.fallback() {
-                let _ = writeln!(console::Console, "sd: read slowly after {error:?}");
-            }
-            // One data line again, as before MantOS used the card.
-            host.use_safe_reads();
-            board::drain();
-            if let Some(root) = files {
-                process::mount(RamFileSystem::new(root));
-            }
-        }
-        // The card stage is over, once: the rest of the boot gets its full time.
-        native_log_feed_watchdog();
-        write_volatile(addr_of_mut!(native_card::NATIVE_LOG_LAST_FEED), board::now());
+            )
+            .unwrap_or(image)
     }
 }
+
+#[cfg(all(target_arch = "arm", feature = "sd-modules"))]
+pub use pi::add_from;
 
 #[cfg(test)]
 mod tests {
@@ -328,6 +208,7 @@ mod tests {
 
     use super::*;
     use crate::boot_selection::tests::fat32_p3_image_with_named_folders;
+    use mantos_core::block::{BlockError, Sector};
     use mantos_core::files::RamFileSystem;
     use std::boxed::Box;
     use std::string::String;
@@ -355,13 +236,20 @@ mod tests {
     }
 
     fn load<B: BlockDevice>(
-        device: B,
+        mut device: B,
         memory: &mut Heap,
         clock: impl FnMut() -> u32,
     ) -> (Option<RamFileSystem<'static>>, String) {
         let mut log = String::new();
-        let root = Box::leak(Box::new(CardFiles::new()))
-            .load(device, clock, 0, 1000, memory, &IMAGE, &mut log);
+        let root = Box::leak(Box::new(CardFiles::new())).load(
+            &mut device,
+            clock,
+            0,
+            1000,
+            memory,
+            &IMAGE,
+            &mut log,
+        );
         (root.map(RamFileSystem::new), log)
     }
 
@@ -462,7 +350,10 @@ mod tests {
     fn both_folders_appear_beside_the_files_of_the_image() {
         let (files, log) = load(fat32_p3_image_with_named_folders(), &mut heap(8), || 0);
         let files = files.unwrap();
-        for path in ["/MantOS/kernel/current/a-module", "/MantOS/kernel/fallback/a-module"] {
+        for path in [
+            "/MantOS/kernel/current/a-module",
+            "/MantOS/kernel/fallback/a-module",
+        ] {
             assert_eq!(files.open(path), Ok(&b"abc"[..]), "{log}");
         }
         assert_eq!(files.open("hello.txt"), Ok(&b"Hello\n"[..]));
@@ -486,10 +377,14 @@ mod tests {
 
         // Every read takes 300 of the 1000 ticks.
         let mut now = 0;
-        let (files, _) = load(fat32_p3_image_with_named_folders(), &mut heap(8), move || {
-            now += 300;
-            now
-        });
+        let (files, _) = load(
+            fat32_p3_image_with_named_folders(),
+            &mut heap(8),
+            move || {
+                now += 300;
+                now
+            },
+        );
         assert!(files.is_none());
     }
 

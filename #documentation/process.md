@@ -193,12 +193,9 @@ the load segments, fills them, and adds four pages of stack. After a failure it
 frees all of it. A missing page of the image ends the parser like a broken file
 does, so the start fails as invalid and not as out of memory.
 
-The tablet's opt-in `--disk-programs` system build uses this same streaming
-loader for `/sd/mantos/bin/hello`, with `/sd/mantos/fallback/hello` as a separate
-recovery image. The fixture is mounted through the read-only filesystem and
-block-device policies. A missing or malformed current image selects the fallback
-and is logged; an I/O or allocation failure is not hidden by a fallback. The
-default tablet build keeps its embedded `/bin/hello` recovery program.
+The Pi and the tablet read the programs of `/bin` from their SD card into memory
+at boot ([card_programs.rs](../kernel/arm/rust/src/card_programs.rs)) and load
+them from there.
 
 Each kernel says with `ProgramLoader` what is its own:
 

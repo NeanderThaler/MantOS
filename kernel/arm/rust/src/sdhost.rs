@@ -6,7 +6,7 @@
 //! register-read budget otherwise.
 //!
 //! Writes are refused until [`SdHost::allow_writes`] names the exact sectors.
-//! The feature `sd-modules` does not compile the write code at all.
+//! The feature `sd-read` does not compile the write code at all.
 //!
 //! Controller initialization does not discover or select a card. The optional
 //! `SdHostCardTransport` adapter issues command-only native-SD commands through
@@ -90,20 +90,20 @@ pub const CMD12: u32 = 12;
 pub const CMD17: u32 = 17;
 pub const CMD18: u32 = 18;
 pub const CMD17_LAUNCH: u32 = SDCMD_NEW_FLAG | SDCMD_READ_CMD | CMD17;
-#[cfg(not(feature = "sd-modules"))]
+#[cfg(not(feature = "sd-read"))]
 pub const CMD24: u32 = 24;
-#[cfg(not(feature = "sd-modules"))]
+#[cfg(not(feature = "sd-read"))]
 pub const CMD24_LAUNCH: u32 = SDCMD_NEW_FLAG | SDCMD_WRITE_CMD | CMD24;
-#[cfg(not(feature = "sd-modules"))]
+#[cfg(not(feature = "sd-read"))]
 pub const CMD13: u32 = 13;
-#[cfg(not(feature = "sd-modules"))]
+#[cfg(not(feature = "sd-read"))]
 pub const CMD13_LAUNCH: u32 = SDCMD_NEW_FLAG | CMD13;
 pub const R1_ERROR_MASK: u32 = 0xfff9_a000;
-#[cfg(not(feature = "sd-modules"))]
+#[cfg(not(feature = "sd-read"))]
 pub const R1_READY_FOR_DATA: u32 = 1 << 8;
-#[cfg(not(feature = "sd-modules"))]
+#[cfg(not(feature = "sd-read"))]
 pub const R1_STATE_MASK: u32 = 0xf << 9;
-#[cfg(not(feature = "sd-modules"))]
+#[cfg(not(feature = "sd-read"))]
 pub const R1_STATE_TRANSFER: u32 = 4 << 9;
 
 /// Limit for one command or sector transfer on a clocked register interface.
@@ -113,7 +113,7 @@ pub const OPERATION_TIMEOUT_US: u32 = 1_000_000;
 const DEFAULT_SDTOUT: u32 = 0x00f0_0000;
 const RESET_STATUS_CLEAR: u32 = 0x7f8;
 const FIFO_THRESHOLD: u32 = 4;
-#[cfg(not(feature = "sd-modules"))]
+#[cfg(not(feature = "sd-read"))]
 const SDDATA_FIFO_WORDS: usize = 16;
 const SDDATA_FIFO_PIO_BURST: usize = 8;
 const INITIAL_SDHCFG: u32 = SDHCFG_WIDE_INT_BUS | SDHCFG_SLOW_CARD;
@@ -153,7 +153,7 @@ pub trait RegisterIo {
     }
 }
 
-#[cfg(not(feature = "sd-modules"))]
+#[cfg(not(feature = "sd-read"))]
 /// The sectors a host may write, and the card address used to confirm them.
 #[derive(Clone, Copy)]
 struct WriteAccess {
@@ -216,7 +216,7 @@ pub struct WriteError {
 }
 
 impl WriteError {
-    #[cfg(not(feature = "sd-modules"))]
+    #[cfg(not(feature = "sd-read"))]
     fn before_launch(error: SdHostError) -> Self {
         Self {
             phase: WritePhase::BeforeLaunch,
@@ -225,7 +225,7 @@ impl WriteError {
         }
     }
 
-    #[cfg(not(feature = "sd-modules"))]
+    #[cfg(not(feature = "sd-read"))]
     fn command(error: SdHostError) -> Self {
         Self {
             phase: WritePhase::Command,
@@ -234,7 +234,7 @@ impl WriteError {
         }
     }
 
-    #[cfg(not(feature = "sd-modules"))]
+    #[cfg(not(feature = "sd-read"))]
     fn data_transfer(error: SdHostError) -> Self {
         Self {
             phase: WritePhase::DataTransfer,
@@ -243,7 +243,7 @@ impl WriteError {
         }
     }
 
-    #[cfg(not(feature = "sd-modules"))]
+    #[cfg(not(feature = "sd-read"))]
     fn completion(error: SdHostError) -> Self {
         Self {
             phase: WritePhase::Completion,
@@ -281,7 +281,7 @@ pub struct SdHost<T> {
     fast: Option<(u16, u32)>,
     /// Why fast reads were given up.
     fallback: Option<SdHostError>,
-    #[cfg(not(feature = "sd-modules"))]
+    #[cfg(not(feature = "sd-read"))]
     write_access: Option<WriteAccess>,
 }
 
@@ -296,7 +296,7 @@ impl<T: RegisterIo> SdHost<T> {
             wide: false,
             fast: None,
             fallback: None,
-            #[cfg(not(feature = "sd-modules"))]
+            #[cfg(not(feature = "sd-read"))]
             write_access: None,
         }
     }
@@ -350,14 +350,14 @@ impl<T: RegisterIo> SdHost<T> {
         validate_geometry(sector_count, block_addressing)?;
         self.sector_count = sector_count;
         self.block_addressing = block_addressing;
-        #[cfg(not(feature = "sd-modules"))]
+        #[cfg(not(feature = "sd-read"))]
         {
             self.write_access = None;
         }
         Ok(())
     }
 
-    #[cfg(not(feature = "sd-modules"))]
+    #[cfg(not(feature = "sd-read"))]
     /// Permits writes to `count` sectors from `first_lba`, replacing any earlier
     /// permission. Every other write fails before a register is touched.
     pub fn allow_writes(
@@ -579,7 +579,7 @@ impl<T: RegisterIo> SdHost<T> {
         Ok(())
     }
 
-    #[cfg(not(feature = "sd-modules"))]
+    #[cfg(not(feature = "sd-read"))]
     /// Writes one 512-byte sector with CMD24 and PIO, returning only after the
     /// controller completes the write. Validation happens before any register
     /// access. As with reads, every polling loop shares the configured budget.
@@ -594,7 +594,7 @@ impl<T: RegisterIo> SdHost<T> {
             .map_err(|failure| failure.error)
     }
 
-    #[cfg(not(feature = "sd-modules"))]
+    #[cfg(not(feature = "sd-read"))]
     /// Performs a CMD24 write and reports where an error occurred.
     ///
     /// `BeforeLaunch` errors occur before the launch register write is attempted
@@ -1296,7 +1296,7 @@ impl<'a, T: RegisterIo> Poll<'a, T> {
         Ok(())
     }
 
-    #[cfg(not(feature = "sd-modules"))]
+    #[cfg(not(feature = "sd-read"))]
     fn wait_card_ready(&mut self, card_rca: u16) -> Result<(), SdHostError> {
         loop {
             self.wait_command_idle()?;
@@ -1348,7 +1348,7 @@ impl<'a, T: RegisterIo> Poll<'a, T> {
         Ok(())
     }
 
-    #[cfg(not(feature = "sd-modules"))]
+    #[cfg(not(feature = "sd-read"))]
     fn write_data_block(&mut self, mut input: &[u8]) -> Result<(), SdHostError> {
         let mut remaining = input.len() / 4;
         while remaining != 0 {
@@ -1397,7 +1397,7 @@ impl<'a, T: RegisterIo> Poll<'a, T> {
         }
     }
 
-    #[cfg(not(feature = "sd-modules"))]
+    #[cfg(not(feature = "sd-read"))]
     fn wait_write_complete(&mut self) -> Result<(), SdHostError> {
         loop {
             let edm = self.read(SDEDM)?;

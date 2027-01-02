@@ -40,7 +40,7 @@ pub const MEMORY_START: usize = LAYOUT.ram_start + LAYOUT.reserved * SECTION;
 const SECTION: usize = 1 << 20;
 /// Memory for the files which are read from the card at boot and kept, which are
 /// larger than a block of the allocator. Only for the images which read a card.
-pub const FILE_BYTES: usize = if cfg!(feature = "sd-modules") {
+pub const FILE_BYTES: usize = if cfg!(any(feature = "sd-read", feature = "tab")) {
     4 * SECTION
 } else {
     0
@@ -849,6 +849,20 @@ mod tests {
     use std::boxed::Box;
     use std::collections::BTreeMap;
     use std::vec::Vec;
+
+    #[test]
+    fn files_get_parts_larger_than_a_block_and_only_the_last_returns() {
+        let mut arena = Arena::new(0x1000, 1024 * 1024);
+        assert_eq!(arena.take(460_000), Some(0x1000));
+        let second = arena.take(1).unwrap();
+        assert_eq!(second, 0x1000 + 460_032);
+        assert_eq!(arena.take(1024 * 1024), None);
+        assert_eq!(arena.take(usize::MAX), None);
+        arena.give_back(0x1000, 460_000);
+        assert_eq!(arena.take(64), Some(second + 64));
+        arena.give_back(second + 64, 64);
+        assert_eq!(arena.take(64), Some(second + 64));
+    }
 
     /// Pages from 16 MiB on, as many as the test allows.
     struct Fake {

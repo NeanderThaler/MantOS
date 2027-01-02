@@ -112,7 +112,7 @@ fn main() {
             };
             println!("cargo:rustc-link-arg-bin={bin}={}", object.display());
             // Reading the SD card keeps sector tables on the boot stack.
-            if bin == "mantos-system" && env::var_os("CARGO_FEATURE_SD_MODULES").is_some() {
+            if bin == "mantos-system" && env::var_os("CARGO_FEATURE_SD_READ").is_some() {
                 println!("cargo:rustc-link-arg-bin={bin}=--defsym=STACK_BYTES=0x10000");
             }
             let limit = if whole { "0x300000" } else { "0x40000" };

@@ -12,7 +12,7 @@ use crate::{
     mmio::{Mmio, SD_HOST_WINDOW_SIZE},
     sdhost::{RegisterIo, SdHost, SdHostCardTransport},
 };
-#[cfg(not(feature = "sd-modules"))]
+#[cfg(not(feature = "sd-read"))]
 use crate::{
     native_log::{open_verified, ExpectedLog, NativeLogError},
     preallocated_log::PreallocatedLog,
@@ -40,9 +40,9 @@ const IDENTIFICATION_DIVIDER: u32 = 623;
 const SETTLE_MICROS: u32 = 20_000;
 /// The register interface has a clock, so poll counts are never consulted.
 const UNUSED_POLL_COUNT: usize = 0;
-#[cfg(not(feature = "sd-modules"))]
+#[cfg(not(feature = "sd-read"))]
 const PARTITION_INDEX: usize = 2;
-#[cfg(not(feature = "sd-modules"))]
+#[cfg(not(feature = "sd-read"))]
 const LOG_NAME: &str = "/MANTOS.LOG";
 
 /// Microseconds from entry to the latest refresh by [`Report`].
@@ -88,14 +88,14 @@ pub enum Stage {
     Write = 6,
 }
 
-#[cfg(not(feature = "sd-modules"))]
+#[cfg(not(feature = "sd-read"))]
 pub type NativeLog = PreallocatedLog<SdHost<Mmio>>;
 
-#[cfg(not(feature = "sd-modules"))]
+#[cfg(not(feature = "sd-read"))]
 /// Big-endian run ID, first log LBA, slot count and marker run ID.
 pub struct LogConfig(pub &'static [u8; 16]);
 
-#[cfg(not(feature = "sd-modules"))]
+#[cfg(not(feature = "sd-read"))]
 impl LogConfig {
     fn word(&self, index: usize) -> u32 {
         let at = index * 4;
@@ -316,7 +316,7 @@ pub unsafe fn initialize(
     Ok((host, card))
 }
 
-#[cfg(not(feature = "sd-modules"))]
+#[cfg(not(feature = "sd-read"))]
 /// # Safety
 /// Call once at boot, with the MMU and D-cache off as the firmware leaves them
 /// and no other user of the SD host. `image_end` is the linker's stack top.

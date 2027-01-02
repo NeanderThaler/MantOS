@@ -23,6 +23,12 @@ STD_TARGET = "armv6-unknown-mantos"
 PREFIX = "arm-linux-gnueabihf-"
 ROOT = Path(__file__).resolve().parents[2] / "kernel/arm/rust"
 CHECKS = ROOT.parents[2] / "tools/checks/arm"
+# MAX_PROGRAMS of card_programs.rs.
+MAX_PROGRAMS = 32
+# The programs must fit into FILE_BYTES of memory.rs, with room for modules.
+MAX_PROGRAM_BYTES = 3 * 1024 * 1024
+# The program folders of this run, which publish_programs copies.
+PROGRAM_FOLDERS = set()
 DESKTOP_PROGRAMS = (
     "desktop", "calculator", "explorer", "notepad", "taskmanager", "control-panel", "wifi",
 )
@@ -47,6 +53,8 @@ def output(*args):
 def build(directory, ethernet=False, native_log=False, write=False, sd_log=False, display=False,
           kernel=None, serial_network=False, usb_diagnosis=False, test_modules=False,
           usb_storage_write=False, sd_modules=False, sd_speed=False):
+    # These read their programs from the card.
+    reads_card = kernel in ("mantos-system", "mantos-desktop")
     for command in ("cargo", "rustup", "readelf", PREFIX + "ar", PREFIX + "ld",
                     PREFIX + "as", PREFIX + "objcopy", PREFIX + "nm"):
         if not shutil.which(command):
@@ -105,8 +113,8 @@ def build(directory, ethernet=False, native_log=False, write=False, sd_log=False
         ("usb-thread", kernel in ("mantos-system", "mantos-desktop")),
         ("hdmi-desktop", kernel == "mantos-desktop"),
         ("usb-diagnosis", usb_diagnosis), ("test-modules", test_modules),
-        ("usb-storage-write", usb_storage_write), ("sd-modules", sd_modules),
-        ("sd-speed", sd_speed)) if enabled]
+        ("usb-storage-write", usb_storage_write), ("sd-read", reads_card),
+        ("sd-modules", sd_modules), ("sd-speed", sd_speed)) if enabled]
     features = ["--features", ",".join(selected)] if selected else []
     messages = output(*cargo, "--bin", name, *features, *cpu)
     firmware, = [
@@ -128,7 +136,7 @@ def build(directory, ethernet=False, native_log=False, write=False, sd_log=False
         name = f"{kernel}-serial" if serial_network else kernel or "mantos-ethernet-log"
         firmware = Path(shutil.copy(firmware, obj.with_name(name + ".elf")))
     if kernel:
-        check_sd_code(name, output(PREFIX + "nm", "--demangle", firmware), sd_modules or sd_speed)
+        check_sd_code(name, output(PREFIX + "nm", "--demangle", firmware), reads_card)
     image = obj.with_name(name + ".bin")
     common.objcopy_binary(firmware, image, PREFIX)
     data = image.read_bytes()
@@ -139,14 +147,14 @@ def build(directory, ethernet=False, native_log=False, write=False, sd_log=False
     return elf, firmware, image
 
 
-# What writes the SD card, which also starts Linux. The feature sd-modules does not compile it.
+# What writes the SD card, which also starts Linux. The feature sd-read does not compile it.
 SD_WRITE_CODE = (r"sdhost\b.*(write_sector(?!_data)|allow_writes|write_data_block|wait_write_complete"
                  r"|wait_card_ready)|preallocated_log|mantos_arm_smoke::native_log::|native_card::open\b")
 
 
-def check_sd_code(name, symbols, sd_modules):
-    """Only the image which reads modules may hold SD card code, and none which writes."""
-    if not sd_modules and "sdhost" in symbols:
+def check_sd_code(name, symbols, reads_card):
+    """Only an image which reads the card may hold SD card code, and none which writes."""
+    if not reads_card and "sdhost" in symbols:
         sys.exit(f"{name} must not contain SD card code")
     if found := re.search(SD_WRITE_CODE, symbols):
         sys.exit(f"{name} must not contain SD write code: {found[0]}")
@@ -271,6 +279,46 @@ def program_names(tablet=False, test_modules=False, extra=(), desktop=False):
     return names
 
 
+def program_set(names, programs, directory):
+    """Writes the folder for the card with the programs, and the table of them for the kernel.
+
+    `names` are the files in `programs`. Returns the folder.
+    """
+    # The desktop's startup and menus name the calculator `calc`.
+    files = {"calc" if name == "calculator" else name: (programs / name).read_bytes() for name in names}
+    if len(files) > MAX_PROGRAMS:
+        raise ValueError(f"{len(files)} programs, but the kernel takes {MAX_PROGRAMS}")
+    size = sum(len(data) for data in files.values())
+    if size > MAX_PROGRAM_BYTES:
+        raise ValueError(f"the programs have {size} bytes, but the kernel takes {MAX_PROGRAM_BYTES}")
+    files = sorted(files.items())
+    digests = [hashlib.sha256(data).digest() for _, data in files]
+    listing = "".join(f"{name} {len(data)} {digest.hex()}\n"
+                      for (name, data), digest in zip(files, digests))
+    # Other programs get another folder, so that each kernel keeps its own.
+    place = f"MantOS/programs/{hashlib.sha256(listing.encode()).hexdigest()[:16]}"
+    folder = directory / "card" / place
+    folder.mkdir(parents=True, exist_ok=True)
+    entries = []
+    for (name, data), digest in zip(files, digests):
+        update(folder / name, data)
+        entries.append(f'        mantos_arm_smoke::card_programs::Program {{ name: "{name}", '
+                       f'size: {len(data)}, sha256: [{", ".join(map(str, digest))}] }},\n')
+    update(programs / "program_set.rs", (
+        "mantos_arm_smoke::card_programs::ProgramSet {\n"
+        f'    folder: "{place}",\n'
+        "    programs: &[\n" + "".join(entries) + "    ],\n}\n").encode())
+    return folder
+
+
+def publish_programs(destination):
+    """Copy the program folders beside the published images."""
+    for folder in sorted(PROGRAM_FOLDERS):
+        target = Path(destination) / "card" / folder.relative_to(folder.parents[2])
+        shutil.copytree(folder, target, dirs_exist_ok=True)
+        print(f"Programs for the card: copy {Path(destination) / 'card' / 'MantOS'} to its root ({target})")
+
+
 def build_programs(directory, address, gateway, dns, startup, test_modules=False, extra=(), tablet=False,
                    desktop=False, sd_modules=()):
     """Cross-build the PC's programs from the same sources, for the kernel images."""
@@ -314,6 +362,12 @@ def build_programs(directory, address, gateway, dns, startup, test_modules=False
     # Without a password or tunnel there are no such files, so the list is not fixed.
     entries = "".join(f'setting!("{name}"),\n' for name in settings)
     (programs / "settings.rs").write_text(f"RamEntry::directory(\"conf\", &[\n{entries}])\n")
+    # The tunnel needs its settings, which the tablet and the compact Wi-Fi trial do not have.
+    no_tunnel = tablet or os.environ.get("MANTOS_PI_WIFI_TRIAL_IMAGE") == "1"
+    folder = program_set([name for name in names if not (name == "tunnel" and no_tunnel)],
+                         programs, directory)
+    PROGRAM_FOLDERS.add(folder)
+    print(f"Programs for the card: {folder}")
     os.environ["MANTOS_PROGRAMS"] = str(programs)
 
 
@@ -402,7 +456,7 @@ if __name__ == "__main__":
                         help="with --system: include the current/fallback test module")
     parser.add_argument("--sd-modules", nargs="+", metavar="NAME",
                         help="with --system: run these modules from /MantOS/kernel on partition p3 "
-                             "of the SD card, which is only read; not yet tried on the board")
+                             "of the SD card, beside the programs; not yet tried on the board")
     parser.add_argument("--sd-speed", action="store_true",
                         help="with --system: measure at boot how fast the SD card is read; only reads")
     parser.add_argument("--serial-network", action="store_true",
@@ -532,5 +586,6 @@ if __name__ == "__main__":
                                 "--kernel-elf", firmware], check=True)
         if args.copy_to:
             common.publish([image, firmware], args.copy_to)
+            publish_programs(args.copy_to)
     except subprocess.CalledProcessError as exc:
         sys.exit(str(exc))

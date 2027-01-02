@@ -1,8 +1,10 @@
 //! MantOS on the Raspberry Pi. The default image runs `status` on the ST7789
 //! display, a web server and a shell on the network, while other programs come
 //! and go. The `hdmi-desktop` feature builds a separate image which starts the
-//! desktop on HDMI and keeps the ST7789 for other programs. Uses no storage,
-//! except that the feature `sd-modules` reads modules from the SD card.
+//! desktop on HDMI and keeps the ST7789 for other programs.
+//!
+//! The programs are read from the SD card at boot ([`card_programs`]). Without
+//! them the kernel and its network still run.
 //!
 //! It runs for a limited time, because there is no keyboard to end it. Then the
 //! watchdog resets the board and Linux starts. The same happens within 12 seconds
@@ -12,19 +14,20 @@
 
 use core::ptr::{addr_of_mut, write_volatile};
 
-use mantos_core::files::{RamEntry, RamFileSystem};
-use mantos_core::{runtime, settings};
+use mantos_core::files::{FileSystem, RamEntry};
+use mantos_core::runtime::{self, Target};
+use mantos_core::settings;
 
 #[cfg(feature = "hdmi")]
 use mantos_arm_smoke::hdmi;
-#[cfg(all(feature = "sd-modules", not(feature = "sd-speed")))]
-use mantos_arm_smoke::card_modules;
 #[cfg(feature = "sd-speed")]
 use mantos_arm_smoke::sd_speed;
 #[cfg(feature = "usb-thread")]
 use mantos_arm_smoke::usb_files;
 use mantos_arm_smoke::{
-    board, console,
+    board,
+    card_programs::{self, ProgramSet, MAX_PROGRAMS},
+    console,
     interrupts::{self, interrupt_save, TICKS_PER_SECOND},
     memory, network,
     native_card::{self, native_log_feed_watchdog, native_log_reset_watchdog, Report},
@@ -43,6 +46,8 @@ const RUN_TICKS: u64 = match u64::from_str_radix(env!("MANTOS_RUN_SECONDS"), 10)
 };
 /// The display must get a new picture at least this often.
 const ANSWER_TICKS: u64 = 5 * SECOND;
+/// A run without its shell cannot be ended with `restart`, so it ends by itself.
+const WITHOUT_PROGRAMS_TICKS: u64 = 300 * SECOND;
 /// An ended program stays in the list for a moment.
 const ENDED_TICKS: u64 = 2 * SECOND;
 
@@ -75,14 +80,9 @@ enum Stage {
 pub static mut SYSTEM_RESULT: u32 = 0;
 static mut REPORT: Option<Report> = None;
 
-macro_rules! program {
-    ($name:literal) => {
-        RamEntry::file(
-            $name,
-            include_bytes!(concat!(env!("MANTOS_PROGRAMS"), "/", $name)),
-        )
-    };
-}
+/// The programs of `/bin`, which are on the card.
+static PROGRAMS: ProgramSet = include!(concat!(env!("MANTOS_PROGRAMS"), "/program_set.rs"));
+const _: () = assert!(PROGRAMS.programs.len() <= MAX_PROGRAMS);
 
 #[cfg(feature = "hdmi-desktop")]
 macro_rules! wallpaper {
@@ -109,34 +109,7 @@ macro_rules! setting {
 }
 
 #[cfg(not(feature = "hdmi-desktop"))]
-static FILES: [RamEntry; 4] = [
-    RamEntry::directory(
-        "bin",
-        &[
-            program!("console"),
-            program!("demo"),
-            #[cfg(rtl8188cus_http)]
-            program!("fetch"),
-            program!("fileserver"),
-            program!("hello"),
-            program!("load"),
-            program!("messages"),
-            program!("msh"),
-            program!("nslookup"),
-            program!("parent"),
-            program!("passwd"),
-            program!("ping"),
-            program!("status"),
-            program!("telnetd"),
-            program!("top"),
-            #[cfg(not(pi_wifi_trial_image))]
-            program!("tunnel"),
-            program!("webserver"),
-            program!("worker"),
-            #[cfg(feature = "test-modules")]
-            program!("testmodule"),
-        ],
-    ),
+static FILES: [RamEntry; 3] = [
     RamEntry::directory(
         "www",
         &[RamEntry::file(
@@ -165,27 +138,7 @@ static FILES: [RamEntry; 4] = [
 ];
 
 #[cfg(feature = "hdmi-desktop")]
-static FILES: [RamEntry; 5] = [
-    RamEntry::directory(
-        "bin",
-        &[
-            program!("desktop"),
-            RamEntry::file(
-                "calc",
-                include_bytes!(concat!(env!("MANTOS_PROGRAMS"), "/calculator")),
-            ),
-            program!("explorer"),
-            program!("notepad"),
-            program!("taskmanager"),
-            program!("control-panel"),
-            program!("wifi"),
-            program!("msh"),
-            program!("hello"),
-            program!("load"),
-            program!("parent"),
-            program!("worker"),
-        ],
-    ),
+static FILES: [RamEntry; 4] = [
     RamEntry::directory(
         "wallpapers",
         &[
@@ -285,6 +238,16 @@ fn run() -> Result<(), Stage> {
         return Err(Stage::Screen);
     }
     mantos_core::modules::initialize::<Pi>();
+    let has = |path| <Pi as Target>::files(|files| files.is_file(path)) == Some(true);
+    #[cfg(not(feature = "hdmi-desktop"))]
+    if !has(WATCHED_PROGRAM) {
+        screen::text(b"MantOS runs.\n\nPrograms are missing:\ncopy the card folder of\nthis build to the card.");
+    }
+    let run_ticks = if RUN_TICKS == 0 && !(has(WATCHED_PROGRAM) && has("/bin/msh")) {
+        WITHOUT_PROGRAMS_TICKS
+    } else {
+        RUN_TICKS
+    };
     let mut watched = None;
     // SAFETY: Only this thread reads settings.
     unsafe {
@@ -316,7 +279,7 @@ fn run() -> Result<(), Stage> {
                 return Err(Stage::Program);
             }
         }
-        if RUN_TICKS != 0 && now >= RUN_TICKS {
+        if run_ticks != 0 && now >= run_ticks {
             return Ok(());
         }
         #[cfg(feature = "usb-thread")]
@@ -396,7 +359,6 @@ pub extern "C" fn mantos_arm_entry(dtb: usize) -> ! {
             fail(Stage::Board);
         }
         console::initialize();
-        process::mount(RamFileSystem::new(&FILES));
         #[cfg(feature = "usb-thread")]
         process::mount_usb(usb_files::name());
         // The firmware answers through memory, so ask before the caches are on.
@@ -408,17 +370,20 @@ pub extern "C" fn mantos_arm_entry(dtb: usize) -> ! {
         hdmi::initialize(dtb);
         network::configure(NETWORK, mac);
         // The card driver starts with the caches off, and then needs memory.
-        #[cfg(all(feature = "sd-modules", not(feature = "sd-speed")))]
-        let card = card_modules::pi::find(dtb);
         #[cfg(feature = "sd-speed")]
         let speed = sd_speed::pi::find(dtb);
+        #[cfg(not(feature = "sd-speed"))]
+        let card = card_programs::pi::find(dtb);
         if !memory::initialize(dtb) {
             fail(Stage::Board);
         }
-        #[cfg(all(feature = "sd-modules", not(feature = "sd-speed")))]
-        card_modules::pi::mount(card, &FILES);
+        // The measurement first; the programs then find the card again.
         #[cfg(feature = "sd-speed")]
-        sd_speed::pi::run(speed);
+        let card = {
+            sd_speed::pi::run(speed);
+            card_programs::pi::find(dtb)
+        };
+        card_programs::pi::mount(card, &PROGRAMS, &FILES);
         interrupts::initialize();
         random::start();
         sched::spawn(first);

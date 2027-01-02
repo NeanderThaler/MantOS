@@ -5,7 +5,8 @@
   pi      Raspberry Pi 1 B+ image        builds/pi/MODE/
   tablet  Galaxy Tab S boot image        builds/tablet/
 
-pi and tablet build the system image. Other options go to the builder of the
+pi and tablet build the system image and, in the folder card beside it, the
+programs which belong on its card. Other options go to the builder of the
 target (tools/build/arm_build.py, tools/build/tablet_build.py, or make for pc),
 for example `pi --desktop`, `tablet --selftest` or `tablet --probe`.
 

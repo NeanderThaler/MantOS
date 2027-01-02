@@ -11,13 +11,25 @@ A USB stick with one FAT32 MBR partition appears at `/usb`; it is not below `/Ma
 
 There is no serial console. Tests use the ACT LED, packets and the SD log. Human-readable kernel text is retained in memory and can be read with `msh`'s `log` or `log -f` command, and on an HDMI monitor. Build and emulate first. A board run needs the rules and the manual procedure below.
 
+## Programs on the SD card
+
+The `mantos-system` and `mantos-desktop` images hold no programs. At boot they read those of `/bin` from partition p3 (FAT32), from `MantOS/programs/<set-id>/`, into memory; paths and startup lists stay the same. A program is larger than the 32 KiB which the block allocator gives at most, so 4 MiB are set aside for these files at boot (`FILE_BYTES` in [memory.rs](../kernel/arm/rust/src/memory.rs)); the builder refuses more than 3 MiB of programs. This has not run on the board: data is read at 10 MHz, and the board has so far only used 400 kHz.
+
+- The builder writes the folder to `card/` beside the images (`builds/pi/system/card` with `tools/build.py pi`). Copy its `MantOS` folder to the root of p3. Other programs get another set ID, so installed, trial and older images each keep their own folder; old ones can be removed.
+- The kernel holds the name, size and SHA-256 of each program ([card_programs.rs](../kernel/arm/rust/src/card_programs.rs)). A missing or damaged file leaves out only that program.
+- **No rescue set is built in.** Without a card or without the folder the kernel and its network start, answer `ping` and say on the ST7789 that programs are missing, but there is no shell, web server, Telnet or file server. A run without a time limit (`--seconds 0`) then ends after 5 minutes, as it does whenever the watched program or `msh` is missing.
+- MantOS only reads the card. No code which writes it is compiled into these images, and the builder refuses an image if it finds some.
+- Finding the card and reading the programs get 30 seconds. The watchdog is refreshed only when a further part of a file has arrived, never past this deadline, and once when the card stage is over. The messages start with `programs:` and `sd:` in the `log`.
+
+Copying the files to p3 from Linux writes to the card, which the rules below allow only after asking.
+
 ## Modules from the SD card
 
-An image built with `python3 tools/build/arm_build.py --system --sd-modules NAME...` runs these [modules](modules.md) from `/MantOS/kernel/current` and `/MantOS/kernel/fallback` on partition p3 (FAT32). It is tried neither on the board nor in the emulator yet. Each folder needs a `modules.yml` with version, size and SHA-256 of each module, in the format of the PC's kernel sets; `set.yml` and `kernel.sys` are not needed, as the Pi starts its kernel elsewhere. A folder with a missing or damaged module is not used at all, so the other one serves.
+An image built with `python3 tools/build/arm_build.py --system --sd-modules NAME...` also runs these [modules](modules.md) from `/MantOS/kernel/current` and `/MantOS/kernel/fallback` on p3. It is not tried on the board. Each folder needs a `modules.yml` with version, size and SHA-256 of each module, in the format of the PC's kernel sets; `set.yml` and `kernel.sys` are not needed, as the Pi starts its kernel elsewhere. A folder with a missing or damaged module is not used at all, so the other one serves. Reading both folders gets 4 seconds.
 
-The card is read into memory once at boot, before programs start, and is not used again. No code which writes the card is compiled into this image, and the builder refuses the image if it finds some. Finding the card and reading it get 4 seconds; then the watchdog is refreshed once and the boot goes on, with or without the modules. The messages start with `sd:` in the `log`. Data is read with 4 bits at 25 MHz, and runs of sectors with CMD18; on the first error it goes on with 1 bit at 10 MHz and CMD17, and the log says why. The [driver](../kernel/arm/rust/src/sdhost.rs) does this for every reader. The normal image has no SD card code.
+The card is read into memory once at boot, before programs start, and is not used again. No code which writes the card is compiled, and the builder refuses an image if it finds some. The messages start with `sd:` or `programs:` in the `log`. Data is read with 4 bits at 25 MHz, and runs of sectors with CMD18; on the first error it goes on with 1 bit at 10 MHz and CMD17, and the log says why. The [driver](../kernel/arm/rust/src/sdhost.rs) does this for every reader.
 
-A board run needs the module files on p3. Putting them there writes to the card, which the rules below allow only after asking.
+A board run needs the program and module files on p3. Putting them there writes to the card, which the rules below allow only after asking.
 
 ## How fast the card is read
 
@@ -145,6 +157,8 @@ python3 tools/misc/mlgr_slot_decode_test.py
 ```
 
 ### 2. Staging
+
+The system images need their [programs](#programs-on-the-sd-card) on p3. The tools below do not copy them.
 
 Use a private root-owned bundle on the Pi with [pi_launch.py](../tools/pi/pi_launch.py), [pi_preflight.py](../tools/pi/pi_preflight.py), [pi_trial.py](../tools/pi/pi_trial.py) and the exact image. Verify all four hashes. Run with `/usr/bin/python3 -EsB`.
 

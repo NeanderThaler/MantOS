@@ -220,8 +220,8 @@ The Pi image built with `--sd-modules` reads only the modules from the card, not
 The shared selection logic is deliberately not wired into the ARM `system.rs`
 boot path or the PC update path. The isolated fixture is the only QEMU-tested
 path in this slice. The productive target blocker remains:
-the Pi `mantos-system` image is RAM-only and `tools/build/arm_build.py` checks that it contains
-no SD card code without `--sd-modules`. Its `system.rs` embeds only the test modules below
+the Pi `mantos-system` image only reads [programs](raspberry-pi.md#programs-on-the-sd-card) from the SD card, and
+`tools/build/arm_build.py` checks that it contains no code which writes it. Its `system.rs` embeds only the test modules below
 `current/fallback` when `test-modules` is enabled; it does not consume the new
 `kernel.sys`, `set.yml` or `modules.yml` files. A real SD installation therefore
 still needs a target storage/boot adapter and QEMU validation, followed by an

@@ -176,13 +176,15 @@ A kernel image holds the Wi-Fi and system passwords it was built with, so whoeve
 
 ## Uploading a new kernel
 
-By default, the running MantOS can start another tablet image from memory, without LineageOS and without writing anything ([reload.rs](../kernel/arm/rust/src/tab/reload.rs)). `tools/trials/tablet/push.py` sends an image over Wi-Fi, starts it and checks that it, and not the installed one, answers afterwards:
+By default, the running MantOS can start another tablet image from memory, without LineageOS ([reload.rs](../kernel/arm/rust/src/tab/reload.rs)). `tools/trials/tablet/push.py` sends an image over Wi-Fi, starts it and checks that it, and not the installed one, answers afterwards:
 
 ```sh
 py tools/trials/tablet/push.py target/tab/tab-system.img TABLET-ADDRESS --env .env
 ```
 
-In the shell it is `kernel reload FILE [SHA256]`. This RAM-only flow does not write the card. The image lasts until the next restart; then the one in the recovery partition runs again. If a reloaded kernel crashes, hangs or has no network address after 3 minutes, the watchdog resets the tablet and the installed MantOS starts again, whose log of the failed run is in `/tmp/previous.log`. A crash of the installed MantOS still leads to LineageOS. Home held, and `restart`, lead to LineageOS from both.
+If the image contains `MantOS/programs/<set>`, `push.py` first creates `/sd/MantOS/programs/<set>` and uploads every file from the matching `card/MantOS/programs/<set>` folder beside the image. A missing matching folder is an error before anything is sent. An image without this reference is uploaded exactly as before.
+
+In the shell it is `kernel reload FILE [SHA256]`. Without a program reference this RAM-only flow does not write the card. With one, the program files are written before the reload; the kernel image itself remains in RAM. The image lasts until the next restart; then the one in the recovery partition runs again. If a reloaded kernel crashes, hangs or has no network address after 3 minutes, the watchdog resets the tablet and the installed MantOS starts again, whose log of the failed run is in `/tmp/previous.log`. A crash of the installed MantOS still leads to LineageOS. Home held, and `restart`, lead to LineageOS from both.
 
 To upload the same image and stage it on the prepared card instead, add `--install`:
 
@@ -190,7 +192,7 @@ To upload the same image and stage it on the prepared card instead, add `--insta
 py tools/trials/tablet/push.py target/tab/tab-system.img TABLET-ADDRESS --env .env --install
 ```
 
-This runs `kernel install FILE`, which writes the image and reads it back. The successful shell response is `kernel: written to the card. It gets one trial start at the next boot from recovery.`; `push.py` accepts only this tablet confirmation, not the PC response. A rejected, missing or ambiguous response is an error. A successful install stages one trial at the next boot from MantOS recovery. It does not reload the running kernel, restart the tablet or make the new kernel active.
+This runs `kernel install FILE`, which writes the image and reads it back. Any referenced program files are uploaded before the install; a failed program upload prevents it. The successful shell response is `kernel: written to the card. It gets one trial start at the next boot from recovery.`; `push.py` accepts only this tablet confirmation, not the PC response. A rejected, missing or ambiguous response is an error. A successful install stages one trial at the next boot from MantOS recovery. It does not reload the running kernel, restart the tablet or make the new kernel active.
 
 `cat /tmp/previous.log` shows the end of the log of the run before, when no LineageOS ran in between: after a reload. It is not kept once that log has grown beyond 256 KiB and wrapped.
 
@@ -198,24 +200,21 @@ This runs `kernel install FILE`, which writes the image and reads it back. The s
 
 MantOS reads the card in the slot and shows its files in `/sd`, where programs can also start (`/sd/mantos/bin/hello`). It takes FAT32, FAT16 or exFAT behind an MBR, a GPT or no partition table, and names any other file system without touching it. FAT32 files can be created, changed, renamed and deleted normally, including the FAT and directory updates needed for those operations. FAT16 and exFAT remain read-only because their drivers currently implement reads only. Raw sector writes are a separate, guarded operation: they remain limited to the prepared log file `mantos/log.txt` and prepared kernel files in `mantos/kernel` (see below), and those mappings are refreshed after filesystem changes. The log writer still accepts only a file which starts with zeros or its own `MANTOS LOG` line.
 
-The [driver](../kernel/arm/rust/src/tab/sdmmc.rs) reads runs of sectors with CMD18 and clocks the card with up to 25 MHz from the MPLL. After a transfer which fails it goes back to 12 MHz. exFAT still reads one sector at a time. On the tablet (2027-01-02, loaded with `push.py`, with the fix of [#362](https://github.com/NeanderThaler/MantOS/pull/362)), the card ran at 24181 kHz and copying a file of 13 MB from it to `/tmp` went from 0.6 to 1.27 MB/s with the same checksum. That is far below what the card and four data lines allow; the reason is not known yet. Writing was not tested on its own.
+The [driver](../kernel/arm/rust/src/tab/sdmmc.rs) reads runs of sectors with CMD18 and clocks the card with up to 25 MHz from the MPLL. After a transfer which fails it goes back to 12 MHz. On the tablet (2027-01-02, loaded with `push.py`, with the fix of [#362](https://github.com/NeanderThaler/MantOS/pull/362)), the card ran at 24181 kHz and copying a file of 13 MB from it to `/tmp` went from 0.6 to 1.27 MB/s with the same checksum. That is far below what the card and four data lines allow; the reason is not known yet. Writing was not tested on its own.
 
-### Disposable disk-program build
+### Programs of the system
 
-`python3 tools/build/tablet_build.py --system --disk-programs --out NEW_DIRECTORY`
-builds `tab-system-disk-programs.img` and a new `tab-disk-programs.img` FAT32
-fixture. The fixture contains the known-good `hello` ELF at
-`/mantos/bin/hello` and a separate copy at `/mantos/fallback/hello`. Rebuilding
-replaces only a fixture protected by its `.tab-disk-programs.img.fixture`
-sidecar; an unrelated existing image or marker is refused.
+The tablet image holds no programs. At boot it reads those of `/bin` from `MantOS/programs/<set-id>/` on the microSD card and checks each against the size and SHA-256 built into the kernel ([card_programs.rs](../kernel/arm/rust/src/card_programs.rs)). The build writes the folder to `card/` beside the image (`target/tab/card`, `builds/tablet/card`). Copy it before the first start of a new image, with LineageOS as below or with the file server of the running MantOS into `/sd`:
 
-Only this variant omits the embedded `/bin/hello` and mounts the fixture through
-read-only block and filesystem policies. It starts the current image, then the
-fallback after a missing or malformed current image, and reports the reason.
-I/O and allocation failures do not trigger a fallback. Log writing, kernel
-installation, kernel confirmation, and card-kernel reload are disabled for this
-fixture. The default `--system` build retains its normal writable SD policy,
-log/kernel handling, and embedded `/bin/hello` recovery path.
+```powershell
+adb root
+adb shell mkdir -p /mnt/media_rw/XXXX-XXXX/MantOS
+adb push target\tab\card\MantOS\programs /mnt/media_rw/XXXX-XXXX/MantOS/
+```
+
+Each build with other programs has its own folder, so the installed kernel keeps its programs while a new one is tried. A missing or damaged file leaves out only that program; **no rescue set is built in**. A new kernel of which programs are missing is not confirmed, and one without network or with missing programs returns after 3 minutes (a build with Wi-Fi). The internal runtime trial (`--emmc-runtime-trial-sm-t805`) leaves the card alone and therefore runs without programs.
+
+### Other files
 
 Prepare the card from LineageOS with the programs of a tablet build. LineageOS mounts the card only after the screen is unlocked once after a restart. `XXXX-XXXX` is the card's folder, as `adb shell ls /mnt/media_rw` shows it:
 

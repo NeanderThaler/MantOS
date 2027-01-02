@@ -4,6 +4,9 @@
 A second image has its network on a serial port, where this check answers as a
 neighbor, opens the web page and uses the shell.
 
+The system reads its programs from an SD card. Each machine gets a card with the
+programs which the builds made; the card is only read.
+
 The kernel keeps a copy of what it sent to the ST7789, and this check reads the
 text in it with the same font. QEMU has no such display, so the connection itself
 is checked by check_display.py and on the board. Passing is not hardware evidence.
@@ -40,6 +43,10 @@ LIST_Y = 127
 PI, NEIGHBOR = bytes((192, 168, 178, 36)), bytes((192, 168, 178, 27))
 PI_MAC, NEIGHBOR_MAC = bytes((2, 0, 0, 0, 0, 1)), bytes((2, 0, 0, 0, 0, 2))
 FIN, SYN, PUSH, ACK = 1, 2, 8, 16
+# The virtual clock where nothing outside follows real time: 64 ns an instruction,
+# still far slower than the board. With 256 ns, reading and hashing the programs
+# of the card took longer than the 30 s which the kernel gives the card.
+ICOUNT = "shift=6,sleep=off"
 STARTUP = "/bin/status", "/bin/webserver", "/bin/telnetd", "/bin/fileserver", "/bin/hello"
 SHELL = "--startup", "/bin/console", *STARTUP[1:]
 PASSWORD = b""
@@ -345,7 +352,7 @@ class Neighbor:
         # The size of the window, 100 columns and 30 rows.
         telnet.send(b"\xff\xfb\x1f\xff\xfa\x1f\0\x64\0\x1e\xff\xf0")
         for command, answer in {
-                "ls": b"bin/\r\nwww/\r\nhello.txt\r\nMantOS/\r\ntmp/\r\n", "cat /HELLO.txt": b"Hello\r\n",
+                "ls": b"www/\r\nhello.txt\r\nMantOS/\r\nbin/\r\ntmp/\r\n", "cat /HELLO.txt": b"Hello\r\n",
                 "hello": b"Hello from MantOS!\r\n", "cd www": b"", "pwd": b"/www\r\n",
                 "nothing": b"Executable not found\r\n",
                 "settings get keyboard.layout": b"de\r\n",
@@ -559,6 +566,64 @@ class Connection:
         self.segment(FIN | ACK)
 
 
+def card_root():
+    """Where arm_build.py writes the program folders for the card."""
+    target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "kernel/arm/rust/target"))
+    return target.resolve() / "kernel/card"
+
+
+def program_folders():
+    folders = sorted((card_root() / "MantOS/programs").glob("*"))
+    assert folders, f"no programs for the card in {card_root()}"
+    return folders
+
+
+def make_card(path, folders, modules=None, damaged=False):
+    """A 128 MiB SD card whose p3 holds the program folders.
+
+    With `modules`, the folder of the built programs, p3 also holds the test
+    module as current and fallback; `damaged` spoils the current one.
+    """
+    size, start = 128 * 1024 * 1024, 2048
+    mbr = bytearray(512)
+    entry = 446 + 2 * 16
+    mbr[entry + 4] = 0x0c
+    struct.pack_into("<2I", mbr, entry + 8, start, size // 512 - start)
+    mbr[510:512] = b"\x55\xaa"
+    with path.open("wb") as stream:
+        stream.write(mbr)
+        stream.truncate(size)
+    subprocess.run(["mkfs.fat", "--mbr=n", "-F", "32", "-s", "2", f"--offset={start}", "-S", "512",
+                    str(path)], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    volume = f"{path}@@{start * 512}"
+    subprocess.run(["mmd", "-i", volume, "::MantOS", "::MantOS/programs"], check=True)
+    for folder in folders:
+        subprocess.run(["mcopy", "-s", "-i", volume, str(folder), "::MantOS/programs/"], check=True)
+    if modules:
+        subprocess.run(["mmd", "-i", volume, "::MantOS/kernel"], check=True)
+        for name in "current", "fallback":
+            module = (modules / f"testmodule-{name}").read_bytes()
+            manifest = path.with_name("modules.yml")
+            manifest.write_text(f"version: v1\nmodules:\n  test-module:\n    size: {len(module)}\n"
+                                f"    sha256: {hashlib.sha256(module).hexdigest()}\n", newline="\n")
+            binary = path.with_name("test-module")
+            if damaged and name == "current":
+                module = module[:-1] + bytes((module[-1] ^ 1,))
+            binary.write_bytes(module)
+            subprocess.run(["mmd", "-i", volume, f"::MantOS/kernel/{name}"], check=True)
+            subprocess.run(["mcopy", "-i", volume, str(manifest), str(binary),
+                            f"::MantOS/kernel/{name}/"], check=True)
+    return path
+
+
+def check_card_only_read(machine):
+    """Reset, identification, selection, four data lines (55, 6) and reads with
+    one (17) or many sectors (18, 12). Nothing else."""
+    commands = {int(number) for number in re.findall(r"CMD(\d+)", machine.trace.read_text())}
+    assert commands <= {0, 2, 3, 6, 7, 8, 9, 12, 17, 18, 41, 55}, commands
+    return commands
+
+
 class System(Machine):
     def __init__(self, qemu, image, tree, directory, neighbor=None, keyboard=False, real_time=False,
                  storage=None, card=None):
@@ -575,8 +640,11 @@ class System(Machine):
         # too long in the slow virtual time.
         real_time = real_time or keyboard or neighbor or storage
         serial = f"file:{directory / 'usb-serial.log'}" if storage and not neighbor else "null"
-        super().__init__(qemu, image, tree, card, directory, result="SYSTEM_RESULT", extra=extra,
-                         serial=serial, icount=None if real_time else "shift=8,sleep=off")
+        # None: a card with the built programs. False: no card.
+        if card is None:
+            card = make_card(directory / "card.img", program_folders())
+        super().__init__(qemu, image, tree, card or None, directory, result="SYSTEM_RESULT", extra=extra,
+                         serial=serial, icount=None if real_time else ICOUNT)
         self.dump = directory / "screen.bin"
 
     def screen(self):
@@ -627,7 +695,7 @@ def check_status(qemu, image, tree, directory, pictures):
             if seconds(clock) == last:
                 continue
             last = seconds(clock)
-            if pictures and last // 30 not in {int(path.stem) // 30 for path in pictures.iterdir()}:
+            if pictures and last // 30 not in {int(path.stem) // 30 for path in pictures.glob("*.png")}:
                 save_png(pictures / f"{last:03}.png", pixels)
             complete += 1
             for line in programs:
@@ -895,61 +963,9 @@ def check_usb_files(qemu, image, tree, directory):
           f"a program of 3 MiB copied and run twice in {times['large program']:.1f} s")
 
 
-def make_module_card(path, programs, damaged=False):
-    """A 64 MiB SD card whose p3 holds the test module as current and fallback."""
-    size, start = 64 * 1024 * 1024, 2048
-    mbr = bytearray(512)
-    entry = 446 + 2 * 16
-    mbr[entry + 4] = 0x0c
-    struct.pack_into("<2I", mbr, entry + 8, start, size // 512 - start)
-    mbr[510:512] = b"\x55\xaa"
-    with path.open("wb") as stream:
-        stream.write(mbr)
-        stream.truncate(size)
-    subprocess.run(["mkfs.fat", "--mbr=n", "-F", "32", f"--offset={start}", "-S", "512", str(path)],
-                   check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    volume = f"{path}@@{start * 512}"
-    subprocess.run(["mmd", "-i", volume, "::MantOS", "::MantOS/kernel"], check=True)
-    for folder in "current", "fallback":
-        module = (programs / f"testmodule-{folder}").read_bytes()
-        manifest = path.with_name("modules.yml")
-        manifest.write_text(f"version: v1\nmodules:\n  test-module:\n    size: {len(module)}\n"
-                            f"    sha256: {hashlib.sha256(module).hexdigest()}\n", newline="\n")
-        binary = path.with_name("test-module")
-        if damaged and folder == "current":
-            module = module[:-1] + bytes((module[-1] ^ 1,))
-        binary.write_bytes(module)
-        subprocess.run(["mmd", "-i", volume, f"::MantOS/kernel/{folder}"], check=True)
-        subprocess.run(["mcopy", "-i", volume, str(manifest), str(binary),
-                        f"::MantOS/kernel/{folder}/"], check=True)
-
-
-def check_sd_modules(qemu, image, tree, directory, programs, card_kind):
-    """Modules come from the SD card, which is only read. Without them the network stays."""
-    card = None
-    if card_kind != "missing":
-        card = directory / "sd.img"
-        make_module_card(card, programs, damaged=card_kind == "damaged")
-        before = hashlib.sha256(card.read_bytes()).digest()
-
-    log = [""]
-
-    def session(user):
-        if card_kind != "missing":
-            log[0] = user.command("log")
-        if card_kind == "good":
-            user.module_recovery(user.telnet, "/MantOS/kernel/current/test-module")
-            return
-        if card_kind == "damaged":
-            deadline = time.monotonic() + 20
-            while "fallback" not in (output := user.command("messages module-call version")):
-                assert time.monotonic() < deadline, output
-                time.sleep(0.2)
-            assert "sd: current not used: ChecksumMismatch" in user.command("log")
-            return
-        assert "test-module off" in user.command("module")
-        assert "sd: no card" in user.command("log")
-
+def run_card_session(qemu, image, tree, directory, card, session):
+    """A shell session on a system with this card, which must not change."""
+    before = hashlib.sha256(card.read_bytes()).digest()
     user = SdUser(directory, session)
     user.thread.start()
     user.machine = System(qemu, image, tree, directory, user, card=card)
@@ -957,24 +973,110 @@ def check_sd_modules(qemu, image, tree, directory, programs, card_kind):
         user.thread.join(300)
         assert not user.thread.is_alive(), "the session did not end"
         assert user.error is None, user.error
-        # Reading a card: reset, identification, selection, four data lines (55,
-        # 6) and reads with one (17) or many sectors (18, 12). Nothing else.
-        commands = {int(number) for number in re.findall(r"CMD(\d+)", user.machine.trace.read_text())}
-        assert commands <= {0, 2, 3, 6, 7, 8, 9, 12, 17, 18, 41, 55}, commands
-        assert card is None or {6, 12, 17, 18} <= commands, commands
-        assert card is None or "read slowly" not in log[0], log[0]
+        assert {6, 12, 17, 18} <= check_card_only_read(user.machine)
     finally:
         user.machine.process.kill()
         user.machine.process.wait()
-    assert card is None or hashlib.sha256(card.read_bytes()).digest() == before, "the card changed"
+    assert hashlib.sha256(card.read_bytes()).digest() == before, "the card changed"
+
+
+def check_sd_modules(qemu, image, tree, directory, programs, card_kind):
+    """Modules come from the SD card, beside the programs."""
+    card = make_card(directory / "sd.img", program_folders(),
+                     None if card_kind == "missing" else programs, card_kind == "damaged")
+
+    def session(user):
+        if card_kind == "good":
+            assert "read slowly" not in user.command("log")
+            user.module_recovery(user.telnet, "/MantOS/kernel/current/test-module")
+        elif card_kind == "damaged":
+            deadline = time.monotonic() + 20
+            while "fallback" not in (output := user.command("messages module-call version")):
+                assert time.monotonic() < deadline, output
+                time.sleep(0.2)
+            assert "sd: current not used: ChecksumMismatch" in user.command("log")
+        else:
+            assert "test-module off" in user.command("module")
+
+    run_card_session(qemu, image, tree, directory, card, session)
+
+
+def check_damaged_programs(qemu, image, tree, directory, folder):
+    """A damaged or missing file leaves out only that program."""
+    card = make_card(directory / "sd.img", [folder])
+    volume = f"{card}@@{2048 * 512}"
+    place = f"::MantOS/programs/{folder.name}"
+    content = (folder / "hello").read_bytes()
+    damaged = directory / "hello"
+    damaged.write_bytes(content[:-1] + bytes((content[-1] ^ 1,)))
+    subprocess.run(["mcopy", "-o", "-i", volume, str(damaged), f"{place}/hello"], check=True)
+    subprocess.run(["mdel", "-i", volume, f"{place}/top"], check=True)
+
+    def session(user):
+        listed = user.command("ls /bin").split()
+        assert "msh" in listed and "webserver" in listed, listed
+        assert "hello" not in listed and "top" not in listed, listed
+        log = user.command("log")
+        assert "programs: hello not used: its SHA-256 is wrong" in log, log
+        assert "programs: top not used: the file is not there" in log, log
+
+    run_card_session(qemu, image, tree, directory, card, session)
+
+
+class CardlessNeighbor(Neighbor):
+    """Only pings: without its programs the system has no server."""
+
+    def run(self):
+        try:
+            self.link, _ = self.server.accept()
+            self.link.settimeout(2)
+            while not self.stopping:
+                try:
+                    self.resolve()
+                    self.ping()
+                except TimeoutError:
+                    pass
+                time.sleep(0.5)
+        except Exception as error:
+            if not self.stopping:
+                self.error = f"{type(error).__name__}: {error}"
+
+
+def check_without_programs(qemu, image, tree, directory, card_kind):
+    """Without a card, or with a card without programs, the network answers and
+    the run ends as usual."""
+    card = False
+    if card_kind == "empty":
+        card = make_card(directory / "sd.img", [])
+    neighbor = CardlessNeighbor(directory)
+    neighbor.thread.start()
+    machine = System(qemu, image, tree, directory, neighbor, card=card)
+    try:
+        deadline = time.monotonic() + 180
+        shown = False
+        while not (result := machine.word(machine.result)):
+            assert time.monotonic() < deadline, "the run did not end"
+            assert not neighbor.error, neighbor.error
+            if not shown and (pixels := machine.screen()) and any(pixels):
+                lines = [read_line(pixels, y) for y in range(0, SIZE, 16)]
+                shown = any("Programs are missing" in line for line in lines)
+            time.sleep(0.2)
+        assert result == PASSED, f"stopped with result {result:#x}"
+        assert shown, "the display did not say that programs are missing"
+        assert neighbor.pings >= 5, f"only {neighbor.pings} pings were answered"
+        check_card_only_read(machine)
+    finally:
+        neighbor.stopping = True
+        machine.process.kill()
+        machine.process.wait()
 
 
 def check_sd_speed(qemu, image, tree, directory):
     """Every setting reads the data of the card, which gets reading commands only."""
-    card = directory / "sd.img"
+    # The programs lie at the front of p3; the measured sectors are free behind them.
+    card = make_card(directory / "sd.img", program_folders())
     data = os.urandom(512 * 512)
-    with card.open("wb") as stream:
-        stream.truncate(64 * 1024 * 1024)
+    with card.open("r+b") as stream:
         stream.seek(32768 * 512)
         stream.write(data)
     before = hashlib.sha256(card.read_bytes()).digest()
@@ -1074,7 +1176,9 @@ def check_hang(qemu, image, tree, directory):
         machine = System(qemu, Path(changed), tree, place)
         try:
             deadline = time.monotonic() + 60
-            while (now := machine.word(TIMER)) < 30_000_000:
+            # Reading the programs takes a part of this time, and a hang must then
+            # still be long enough ago.
+            while (now := machine.word(TIMER)) < 75_000_000:
                 assert time.monotonic() < deadline, f"{name}: the clock stands still at {now}"
                 time.sleep(0.1)
             fed = machine.word(machine.last_feed)
@@ -1123,6 +1227,8 @@ def main():
         for old in args.pictures.glob("*.png"):
             old.unlink()
     tree = args.dtb.read_bytes() if args.dtb else device_tree()
+    # Only the programs of the builds below belong on the cards.
+    shutil.rmtree(card_root(), ignore_errors=True)
 
     def keep(image, name):
         """The next image would replace this one."""
@@ -1140,6 +1246,9 @@ def main():
                     "mantos-sd-speed") if args.sd_speed else None
     # Built with --test-modules above; the card gets them, the image of sd_modules does not.
     programs = networked.parent.parent / "programs"
+    # The set of the normal build, without the test module.
+    folder = programs.parent / "card" / re.search(
+        r'folder: "([^"]+)"', (programs / "program_set.rs").read_text())[1]
     # The image for the board must be the last one; board_build.sh takes it.
     image = build("--address", args.address)
     board = [*(["--seconds", args.seconds] if args.seconds != "60" else []),
@@ -1176,6 +1285,11 @@ def main():
         **{f"modules from an SD card: {kind} card": lambda path, kind=kind: check_sd_modules(
             args.qemu, sd_modules, tree, path, programs, kind)
            for kind in ("good", "damaged", "missing")},
+        "a damaged or missing program leaves out only that one": lambda path: check_damaged_programs(
+            args.qemu, unlimited, tree, path, folder),
+        **{f"the network works without programs: {kind} card":
+           lambda path, kind=kind: check_without_programs(args.qemu, networked, tree, path, kind)
+           for kind in ("no", "empty")},
         "a display that fails to start is reported":
             lambda path: check_failure(args.qemu, patched(image, path, spi, error), tree, path,
                                        SCREEN_STAGE),

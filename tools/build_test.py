@@ -71,6 +71,22 @@ class FrontEndTest(unittest.TestCase):
             with self.assertRaises(SystemExit, msg=symbol):
                 arm_build.check_sd_code("image", read + symbol, True)
 
+    def test_each_set_of_programs_has_its_own_folder_and_table(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            programs = directory / "programs"
+            programs.mkdir()
+            (programs / "calculator").write_bytes(b"one")
+            first = arm_build.program_set(["calculator"], programs, directory)
+            self.assertEqual((first / "calc").read_bytes(), b"one")
+            table = (programs / "program_set.rs").read_text()
+            self.assertIn(f'folder: "MantOS/programs/{first.name}"', table)
+            self.assertIn('name: "calc", size: 3, sha256: [118, ', table)
+            (programs / "calculator").write_bytes(b"two")
+            second = arm_build.program_set(["calculator"], programs, directory)
+            self.assertNotEqual(first, second)
+            self.assertEqual((first / "calc").read_bytes(), b"one")
+
     def test_windows_paths_are_named_for_wsl(self):
         self.assertEqual(build.wsl_path(r"C:\a\b c"), "/mnt/c/a/b c")
 
