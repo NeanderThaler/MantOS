@@ -356,6 +356,10 @@ One run of one minute with the image `154adce1087b` (642,860 bytes). The shell a
 
 One run of one minute with the image `e69eb6e3fd66` (1,973,336 bytes), built with `--sd-speed`. All 7 settings read the same data, and the speeds are in [How fast the card is read](#how-fast-the-card-is-read). Linux answered after 186 seconds. Boot files, partition table and p3 were unchanged.
 
+### Fast reads in the driver on the board (2027-01-02; passed)
+
+One run of one minute with the image `a7eb059f4354` (1,974,496 bytes), built with `--sd-speed`, after the speed test had changed to use the [driver](../kernel/arm/rust/src/sdhost.rs) for all reads. All 7 settings read the same data as in the run before. CMD18 with 4 bits at 25 MHz gave 8.6 MB/s through the driver, against 9.9 MB/s with the test's own code before; the other settings were unchanged. Linux answered after 188 seconds. Boot files, partition table and p3 were unchanged. The module loader itself has not run on the board, as the card holds no module files.
+
 ## Lessons
 
 - A GPIO register error selected GPIO49 instead of ACT GPIO47 and used the wrong watchdog clear masks. Check both register address and value.
