@@ -3,7 +3,7 @@
 
 use core::fmt::Write;
 
-use mantos_core::block::{BlockDevice, BlockError, Sector};
+use mantos_core::block::{BlockDevice, BlockError, Sector, SECTOR_SIZE};
 use mantos_core::fat32::Fat32;
 use mantos_core::files::{RamEntry, RamEntryKind};
 use mantos_core::kernel_sets::{
@@ -17,6 +17,8 @@ const FOLDERS: [Folder; 2] = [Folder::Current, Folder::Fallback];
 /// Entries of the root and of `MantOS`, with the one which is added.
 const PLACES: usize = 8;
 const EMPTY: RamEntry<'static> = RamEntry::file("", &[]);
+/// Sectors which are read between two looks at the time.
+const PART: usize = 64;
 
 /// Memory for the modules. It is kept as long as the kernel runs.
 pub trait Memory {
@@ -44,6 +46,18 @@ impl<B: BlockDevice, C: FnMut() -> u32> BlockDevice for Limited<'_, B, C> {
             return Err(BlockError::ReadFailed);
         }
         self.device.read_sector_data(lba, buffer)
+    }
+
+    /// Passes runs on, so that the card can send them with one command. The
+    /// time is checked between the parts.
+    fn read_sectors(&mut self, lba: u64, buffer: &mut [u8]) -> Result<(), BlockError> {
+        for (number, part) in buffer.chunks_mut(PART * SECTOR_SIZE).enumerate() {
+            if (self.clock)().wrapping_sub(self.started) >= self.limit {
+                return Err(BlockError::ReadFailed);
+            }
+            self.device.read_sectors(lba + (number * PART) as u64, part)?;
+        }
+        Ok(())
     }
 }
 
@@ -192,8 +206,10 @@ fn read_folder(
 /// The card of the Pi, and its memory.
 #[cfg(target_arch = "arm")]
 pub mod pi {
+    use core::fmt::Write;
     use core::ptr::{addr_of_mut, write_volatile};
 
+    use mantos_core::block::{BlockDevice, BlockError, Sector};
     use mantos_core::files::{RamEntry, RamFileSystem};
 
     use super::{CardFiles, Memory};
@@ -202,11 +218,9 @@ pub mod pi {
         mmio::Mmio,
         native_card::{self, native_log_feed_watchdog},
         process,
-        sdhost::SdHost,
+        sdhost::{SdHost, SAFE_HZ},
     };
 
-    /// 10 MHz from the 250 MHz core clock; SDCDIV holds the divider minus two.
-    const DATA_DIVIDER: u32 = 23;
     /// For finding the card and reading from it. With the 2 s at most of finding
     /// it and the boot before, this stays below the 12 s of the watchdog.
     const LIMIT_US: u32 = 4_000_000;
@@ -224,12 +238,14 @@ pub mod pi {
     /// As for [`native_card::initialize`].
     pub unsafe fn find(dtb: usize) -> Option<Card> {
         let started = board::now();
+        let core_hz = native_card::core_clock();
         let found = native_card::initialize(dtb, memory::MEMORY_START as u64);
         let card = match found {
-            Ok((mut host, _)) => host
-                .set_clock_divider(DATA_DIVIDER)
-                .ok()
-                .map(|()| Card { host, started }),
+            Ok((mut host, card)) => host.set_clock(core_hz, SAFE_HZ).ok().map(|()| {
+                // A card which refuses is read slowly; `mount` tells why.
+                let _ = host.use_fast_reads(card.rca, core_hz);
+                Card { host, started }
+            }),
             Err(_) => None,
         };
         if card.is_none() {
@@ -237,6 +253,23 @@ pub mod pi {
         }
         board::drain();
         card
+    }
+
+    /// The host stays with us, so that it can be asked afterwards.
+    struct Borrowed<'a>(&'a mut SdHost<Mmio>);
+
+    impl BlockDevice for Borrowed<'_> {
+        fn sector_count(&self) -> u64 {
+            self.0.sector_count()
+        }
+
+        fn read_sector_data(&mut self, lba: u64, buffer: &mut Sector) -> Result<(), BlockError> {
+            self.0.read_sector_data(lba, buffer)
+        }
+
+        fn read_sectors(&mut self, lba: u64, buffer: &mut [u8]) -> Result<(), BlockError> {
+            self.0.read_sectors(lba, buffer)
+        }
     }
 
     struct Pages;
@@ -262,10 +295,10 @@ pub mod pi {
     /// Call once at boot, after [`memory::initialize`] and before the first
     /// program starts.
     pub unsafe fn mount(card: Option<Card>, image: &'static [RamEntry<'static>]) {
-        if let Some(Card { host, started }) = card {
+        if let Some(Card { mut host, started }) = card {
             board::drain();
             let files = (*addr_of_mut!(FILES)).load(
-                host,
+                Borrowed(&mut host),
                 board::now,
                 started,
                 LIMIT_US,
@@ -273,6 +306,11 @@ pub mod pi {
                 image,
                 &mut console::Console,
             );
+            if let Some(error) = host.fallback() {
+                let _ = writeln!(console::Console, "sd: read slowly after {error:?}");
+            }
+            // One data line again, as before MantOS used the card.
+            host.use_safe_reads();
             board::drain();
             if let Some(root) = files {
                 process::mount(RamFileSystem::new(root));

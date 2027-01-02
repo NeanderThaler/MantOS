@@ -10,14 +10,10 @@ use core::fmt::Write;
 use crate::card::DiscoveredCard;
 use crate::sdhost::*;
 
-const CMD_SWITCH: u32 = 6;
-const CMD_STOP: u32 = 12;
-const CMD_READ_ONE: u32 = 17;
-const CMD_READ_MANY: u32 = 18;
-const CMD_APP: u32 = 55;
-/// All that may be sent to the card. 6 is only sent after 55, as ACMD6 (bus
+const APP: u32 = crate::card::CMD55 as u32;
+/// All that is sent to the card. 6 is only sent after 55, as ACMD6 (bus
 /// width), which the card forgets at its next reset.
-pub const COMMANDS: [u32; 5] = [CMD_SWITCH, CMD_STOP, CMD_READ_ONE, CMD_READ_MANY, CMD_APP];
+pub const COMMANDS: [u32; 5] = [CMD6, CMD12, CMD17, CMD18, APP];
 
 /// First sector read, 16 MiB into the card: the files of the boot partition.
 pub const FIRST_LBA: u64 = 32768;
@@ -33,11 +29,8 @@ pub const BLOCK_WORDS: usize = BLOCK_BYTES / 4;
 pub const BLOCKS: usize = MAX_SECTORS * SECTOR_WORDS / BLOCK_WORDS;
 /// Sectors of one block, and of one CMD18. Every setting reads whole blocks.
 const CHUNK: usize = BLOCK_WORDS / SECTOR_WORDS;
-/// Limit for one command with its data. 32 KiB take 0.7 s at 400 kHz.
-const TRANSFER_LIMIT_US: u32 = 2_000_000;
 /// No setting starts later than this, and the watchdog gets no more refreshes.
 const DEADLINE_US: u32 = 10_000_000;
-const BUS_4_BIT: u32 = 1 << 2;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Method {
@@ -77,157 +70,6 @@ const SETTINGS: [Setting; 7] = [
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Failure(pub &'static str, pub u32);
 
-/// The divider of the core clock which gives at most `hz`.
-fn divider(core_hz: u32, hz: u32) -> u32 {
-    core_hz.div_ceil(hz).max(2).min(SDCDIV_MAX_CDIV + 2)
-}
-
-struct Bus<'a, T> {
-    io: &'a mut T,
-    config: u32,
-}
-
-impl<T: RegisterIo> Bus<'_, T> {
-    fn read(&mut self, offset: u32) -> Result<u32, Failure> {
-        self.io
-            .read(register_address(offset))
-            .map_err(|_| Failure("register read", offset))
-    }
-
-    fn write(&mut self, offset: u32, value: u32) -> Result<(), Failure> {
-        self.io
-            .write(register_address(offset), value)
-            .map_err(|_| Failure("register write", offset))
-    }
-
-    fn now(&mut self) -> u32 {
-        self.io.micros().unwrap_or(0)
-    }
-
-    fn check_time(&mut self, started: u32, what: &'static str) -> Result<(), Failure> {
-        if self.now().wrapping_sub(started) < TRANSFER_LIMIT_US {
-            Ok(())
-        } else {
-            Err(Failure(what, self.read(SDEDM)?))
-        }
-    }
-
-    fn check_status(&mut self, what: &'static str) -> Result<(), Failure> {
-        let status = self.read(SDHSTS)?;
-        if status & SDHSTS_ERROR_MASK == 0 {
-            Ok(())
-        } else {
-            Err(Failure(what, status))
-        }
-    }
-
-    fn wait_command(&mut self) -> Result<u32, Failure> {
-        let started = self.now();
-        loop {
-            let command = self.read(SDCMD)?;
-            if command & SDCMD_NEW_FLAG == 0 {
-                return Ok(command);
-            }
-            self.check_time(started, "command not taken")?;
-        }
-    }
-
-    /// Sends one of [`COMMANDS`] and returns its response.
-    fn command(&mut self, number: u32, argument: u32, flags: u32) -> Result<u32, Failure> {
-        if !COMMANDS.contains(&number) {
-            return Err(Failure("command not allowed", number));
-        }
-        self.wait_command()?;
-        let status = self.read(SDHSTS)?;
-        self.write(
-            SDHSTS,
-            status | SDHSTS_BUSY_IRPT | SDHSTS_BLOCK_IRPT | SDHSTS_DATA_FLAG,
-        )?;
-        self.write(SDARG, argument)?;
-        self.write(SDCMD, SDCMD_NEW_FLAG | flags | number)?;
-        if self.wait_command()? & SDCMD_FAIL_FLAG != 0 {
-            let status = self.read(SDHSTS)?;
-            return Err(Failure("command failed", status));
-        }
-        self.check_status("command status")?;
-        if flags & SDCMD_BUSYWAIT != 0 {
-            let started = self.now();
-            while self.read(SDHSTS)? & SDHSTS_BUSY_IRPT == 0 {
-                self.check_time(started, "card stays busy")?;
-            }
-            self.write(SDHSTS, SDHSTS_BUSY_IRPT)?;
-        }
-        let response = self.read(SDRSP0)?;
-        if response & R1_ERROR_MASK != 0 {
-            return Err(Failure("card refused", response));
-        }
-        Ok(response)
-    }
-
-    /// One command which gives `blocks` blocks of `length` bytes.
-    fn data(
-        &mut self,
-        number: u32,
-        argument: u32,
-        length: u32,
-        blocks: u32,
-        output: &mut [u32],
-    ) -> Result<(), Failure> {
-        let edm = self.read(SDEDM)? & SDEDM_FSM_MASK;
-        if edm != SDEDM_FSM_IDENTMODE && edm != SDEDM_FSM_DATAMODE {
-            return Err(Failure("controller busy", edm));
-        }
-        self.write(
-            SDHCFG,
-            self.config | SDHCFG_DATA_IRPT_EN | SDHCFG_BUSY_IRPT_EN,
-        )?;
-        self.write(SDHBCT, length)?;
-        self.write(SDHBLC, blocks)?;
-        self.command(number, argument, SDCMD_READ_CMD)?;
-
-        let started = self.now();
-        let mut done = 0;
-        while done < output.len() {
-            let available = (self.read(SDEDM)? >> 4 & SDEDM_THRESHOLD_MASK) as usize;
-            let rest = output.len() - done;
-            if available < rest.min(8) {
-                self.check_status("data status")?;
-                self.check_time(started, "no data")?;
-                continue;
-            }
-            for word in &mut output[done..done + available.min(rest)] {
-                *word = self.read(SDDATA)?;
-            }
-            done += available.min(rest);
-        }
-        self.check_status("data end status")?;
-        if number == CMD_READ_MANY {
-            self.command(CMD_STOP, 0, SDCMD_BUSYWAIT)?;
-        }
-        let started = self.now();
-        loop {
-            let edm = self.read(SDEDM)?;
-            match edm & SDEDM_FSM_MASK {
-                SDEDM_FSM_IDENTMODE | SDEDM_FSM_DATAMODE => break,
-                SDEDM_FSM_READWAIT => {
-                    self.write(SDEDM, edm | SDEDM_FORCE_DATA_MODE)?;
-                    break;
-                }
-                _ => self.check_time(started, "transfer does not end")?,
-            }
-        }
-        self.write(SDHCFG, self.config)
-    }
-
-    /// ACMD6, then the controller follows.
-    fn four_bits(&mut self, rca: u16) -> Result<(), Failure> {
-        self.command(CMD_APP, u32::from(rca) << 16, 0)?;
-        self.command(CMD_SWITCH, 2, 0)?;
-        self.config |= BUS_4_BIT;
-        self.write(SDHCFG, self.config)
-    }
-}
-
 fn crc32(words: impl Iterator<Item = u32>) -> u32 {
     let mut crc = !0u32;
     for byte in words.flat_map(u32::to_le_bytes) {
@@ -242,8 +84,6 @@ fn crc32(words: impl Iterator<Item = u32>) -> u32 {
 /// Fills the blocks of `output` from [`FIRST_LBA`] on.
 fn pass<T: RegisterIo>(
     host: &mut SdHost<T>,
-    card: &DiscoveredCard,
-    config: u32,
     method: Method,
     output: &mut [&mut [u32]],
 ) -> Result<(), Failure> {
@@ -253,27 +93,16 @@ fn pass<T: RegisterIo>(
         .flat_map(|block| block.chunks_mut(size * SECTOR_WORDS));
     for (number, chunk) in chunks.enumerate() {
         let lba = FIRST_LBA + (number * size) as u64;
-        if method == Loader {
-            let mut sector = [0u8; SECTOR_SIZE];
-            host.read_sector(lba, &mut sector)
-                .map_err(|_| Failure("loader read", lba as u32))?;
-            for (word, bytes) in chunk.iter_mut().zip(sector.chunks_exact(4)) {
-                *word = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-            }
-        } else {
-            let argument = card
-                .sector_argument(lba)
-                .map_err(|_| Failure("sector outside the card", lba as u32))?;
-            let command = if method == Multiple { CMD_READ_MANY } else { CMD_READ_ONE };
-            let blocks = (chunk.len() / SECTOR_WORDS) as u32;
-            Bus { io: host.io_mut(), config }.data(
-                command,
-                argument,
-                SECTOR_SIZE as u32,
-                blocks,
-                chunk,
-            )?;
+        // SAFETY: Any bytes make words, and the words are borrowed as long.
+        let bytes = unsafe {
+            core::slice::from_raw_parts_mut(chunk.as_mut_ptr().cast::<u8>(), chunk.len() * 4)
+        };
+        match method {
+            Loader => host.read_sector(lba, bytes),
+            Single => host.read_command(CMD17, lba, bytes),
+            Multiple => host.read_command(CMD18, lba, bytes),
         }
+        .map_err(|_| Failure("read failed at sector", lba as u32))?;
     }
     Ok(())
 }
@@ -293,7 +122,6 @@ pub fn measure<T: RegisterIo>(
     assert!(reference.len() == BLOCKS && work.len() == BLOCKS);
     assert!(reference.iter().chain(work.iter()).all(|block| block.len() == BLOCK_WORDS));
     let started = host.io_mut().micros().unwrap_or(0);
-    let mut config = SDHCFG_WIDE_INT_BUS | SDHCFG_SLOW_CARD;
     // Blocks of the reference which hold data.
     let (mut wide, mut known) = (false, 0);
     let mut passed = 0;
@@ -303,7 +131,7 @@ pub fn measure<T: RegisterIo>(
             let _ = writeln!(log, "sdspeed: time is over");
             break;
         }
-        let divider = divider(core_hz, setting.hz);
+        let divider = clock_divider(core_hz, setting.hz);
         let bits = if setting.wide { 4 } else { 1 };
         let method = match setting.method {
             Loader => "CMD17 loader",
@@ -319,13 +147,12 @@ pub fn measure<T: RegisterIo>(
         let words = setting.sectors * SECTOR_WORDS;
         let blocks = setting.sectors / CHUNK;
         let result = (|| {
-            let mut bus = Bus { io: host.io_mut(), config };
             if setting.wide && !wide {
-                bus.four_bits(card.rca)?;
-                config = bus.config;
+                host.set_bus_width(card.rca, true)
+                    .map_err(|_| Failure("four data lines refused by card", card.rca.into()))?;
                 wide = true;
             }
-            host.set_clock_divider(divider - 2)
+            host.set_clock(core_hz, setting.hz)
                 .map_err(|_| Failure("clock", divider))?;
             let mut times = [0; 2];
             for time in &mut times {
@@ -333,7 +160,7 @@ pub fn measure<T: RegisterIo>(
                     block.fill(0);
                 }
                 let before = host.io_mut().micros().unwrap_or(0);
-                pass(host, card, config, setting.method, &mut work[..blocks])?;
+                pass(host, setting.method, &mut work[..blocks])?;
                 *time = host.io_mut().micros().unwrap_or(0).wrapping_sub(before);
                 let seen = known.min(blocks) * BLOCK_WORDS;
                 let differs = |&at: &usize| {
@@ -360,7 +187,7 @@ pub fn measure<T: RegisterIo>(
             Err(Failure(what, value)) => {
                 let _ = writeln!(log, " {what} {value:#x}; stopped");
                 // A card which still sends is stopped. Its reset ends that too.
-                let _ = Bus { io: host.io_mut(), config }.command(CMD_STOP, 0, SDCMD_BUSYWAIT);
+                host.stop();
                 break;
             }
         }
@@ -389,36 +216,10 @@ pub mod pi {
         sdhost::SdHost,
     };
 
-    /// Assumed if the firmware does not tell: the highest the Pi 1 uses, so
-    /// that the card never gets a faster clock than intended.
-    const HIGHEST_CORE_HZ: u32 = 400_000_000;
-
     pub struct Card {
         host: SdHost<Mmio>,
         card: DiscoveredCard,
         core_hz: u32,
-    }
-
-    /// The clock which the SD host divides.
-    unsafe fn core_clock() -> u32 {
-        const CLOCK_RATE: u32 = 0x0003_0002;
-        const CORE: u32 = 4;
-        let rate = board::mailbox_bus().and_then(|bus| {
-            board::property(CLOCK_RATE, [CORE, 0], bus, 1_000_000).0.ok()
-        });
-        match rate {
-            Some([CORE, hz]) if (100_000_000..=600_000_000).contains(&hz) => {
-                let _ = core::fmt::Write::write_fmt(
-                    &mut console::Console,
-                    format_args!("sdspeed: core clock {hz} Hz\n"),
-                );
-                hz
-            }
-            _ => {
-                console::write(b"sdspeed: core clock unknown, taking 400 MHz\n");
-                HIGHEST_CORE_HZ
-            }
-        }
     }
 
     /// Finds the card.
@@ -426,7 +227,7 @@ pub mod pi {
     /// # Safety
     /// As for [`native_card::initialize`].
     pub unsafe fn find(dtb: usize) -> Option<Card> {
-        let core_hz = core_clock();
+        let core_hz = native_card::core_clock();
         let found = native_card::initialize(dtb, memory::MEMORY_START as u64);
         board::drain();
         match found {
@@ -492,6 +293,7 @@ mod tests {
 
     use super::*;
     use crate::card::{Csd, CsdV2};
+    use mantos_core::block::BlockDevice;
     use std::string::String;
     use std::vec;
     use std::vec::Vec;
@@ -506,6 +308,8 @@ mod tests {
         now: u32,
         /// Spoils the data of reads after this many commands.
         spoil_after: Option<usize>,
+        /// The card refuses every CMD18.
+        refuses_runs: bool,
     }
 
     impl RegisterIo for Fake {
@@ -532,7 +336,9 @@ mod tests {
             let offset = address - register_address(0);
             self.registers[offset as usize / 4] = value;
             if offset == SDCMD && value & SDCMD_NEW_FLAG != 0 {
-                self.registers[offset as usize / 4] = value & !SDCMD_NEW_FLAG;
+                let failed = self.refuses_runs && value & SDCMD_CMD_MASK == CMD18;
+                self.registers[offset as usize / 4] =
+                    value & !SDCMD_NEW_FLAG | if failed { SDCMD_FAIL_FLAG } else { 0 };
                 let number = value & SDCMD_CMD_MASK;
                 self.sent.push(number);
                 if value & SDCMD_READ_CMD != 0 {
@@ -598,6 +404,38 @@ mod tests {
         assert!(log.contains(&std::format!("256 KiB from sector 32768, crc32 {crc:08x}")), "{log}");
     }
 
+    /// Reads 100 sectors with fast reads; returns the commands and why they
+    /// were given up.
+    fn read_fast(refuses_runs: bool) -> (Vec<u32>, Option<SdHostError>) {
+        let fake = Fake { refuses_runs, ..Fake::default() };
+        let mut host = SdHost::new(fake, 1 << 20, true, usize::MAX);
+        host.initialize().unwrap();
+        host.use_fast_reads(7, 250_000_000).unwrap();
+        let mut data = vec![0; 100 * SECTOR_SIZE];
+        host.read_sectors(FIRST_LBA, &mut data).unwrap();
+        for (number, word) in data.chunks_exact(4).enumerate() {
+            assert_eq!(word, (number as u32).to_le_bytes());
+        }
+        let fallback = host.fallback();
+        (host.into_io().sent, fallback)
+    }
+
+    #[test]
+    fn a_long_read_is_split_into_runs_with_four_data_lines() {
+        let (sent, fallback) = read_fast(false);
+        assert_eq!(sent, [APP, CMD6, CMD18, CMD12, CMD18, CMD12]);
+        assert_eq!(fallback, None);
+    }
+
+    #[test]
+    fn a_refused_run_is_read_sector_by_sector() {
+        let (sent, fallback) = read_fast(true);
+        // Stop, back to one data line, then CMD17 for all of it.
+        assert_eq!(sent[..6], [APP, CMD6, CMD18, CMD12, APP, CMD6]);
+        assert_eq!(sent[6..], [CMD17; 100]);
+        assert!(fallback.is_some());
+    }
+
     #[test]
     fn different_data_ends_the_measurement() {
         let (passed, log, _, refreshed) = run(Some(100));
@@ -609,7 +447,7 @@ mod tests {
     fn the_clock_is_never_faster_than_asked() {
         for core in [250_000_000, 333_000_000, 400_000_000] {
             for hz in [400_000, 10_000_000, 25_000_000] {
-                assert!(core / divider(core, hz) <= hz);
+                assert!(core / clock_divider(core, hz) <= hz);
             }
         }
     }
