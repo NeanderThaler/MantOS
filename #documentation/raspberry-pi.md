@@ -19,6 +19,28 @@ The card is read into memory once at boot, before programs start, and is not use
 
 A board run needs the module files on p3. Putting them there writes to the card, which the rules below allow only after asking.
 
+## How fast the card is read
+
+An image built with `--sd-speed` reads 256 KiB from sector 32768 at several clocks up to 25 MHz, with 1 and 4 data bits, single (CMD17) and multiple blocks (CMD18), twice each, and stops at the first wrong byte. It sends no command which writes, and the builder refuses write code in it. The result is in the `log` in lines which start with `sdspeed:`.
+
+Measured on the board on 2027-01-02, with a core clock of 250 MHz. Both reads of each setting gave the same data:
+
+| Clock and width | Command | Read | Speed |
+|---|---|---|---|
+| 400 kHz, 1 bit | CMD17 | 32 KiB | 45 KB/s |
+| 400 kHz, 1 bit | CMD18 | 32 KiB | 49 KB/s |
+| 10 MHz, 1 bit | CMD17 | 256 KiB | 461 KB/s |
+| 10 MHz, 1 bit | CMD18 | 256 KiB | 1.2 MB/s |
+| 25 MHz, 1 bit | CMD18 | 256 KiB | 2.9 MB/s |
+| 25 MHz, 4 bit | CMD17 | 256 KiB | 0.7 MB/s |
+| 25 MHz, 4 bit | CMD18 | 256 KiB | 9.9 MB/s |
+
+The [module loader](#modules-from-the-sd-card) reads with CMD17 at 10 MHz. Reading with CMD18, 4 bits and 25 MHz was 21 times as fast. One card and one run; other cards can differ.
+
+```sh
+board_build.sh WORKTREE --address dhcp --sd-speed   # then board_run.ps1 and board_check.py --sd-speed
+```
+
 ## HDMI kernel console
 
 The `mantos-system` image mirrors the shared 16 KiB kernel text log to HDMI: 120 columns and `height / 16` rows (at most 37) of the 8×16 Spleen font, light grey on black. Row 0 stays fixed and shows the MantOS version, available memory in MB and elapsed ticks; later rows wrap and scroll. The ST7789 status display continues to work independently. Other images do not enable HDMI. Firmware refusals are written to the log, and MantOS continues without an HDMI thread.
@@ -329,6 +351,10 @@ One run of one minute with the image `854db463e3e1` (551,236 bytes), made with t
 ### Shell on the display and the new USB thread (2026-12-23; failed)
 
 One run of one minute with the image `154adce1087b` (642,860 bytes). The shell appeared on the display. MantOS did not appear in the network, although the emulated Pi had passed all checks. The new USB thread serves the network chip and the keyboard, so the keyboard probably did not work either; nobody typed. Linux came back after 246 seconds as usual, and the card was unchanged. The image with the hash `854db463e3e1` is the last one with a working network.
+
+### Card speed on the board (2027-01-02; passed)
+
+One run of one minute with the image `e69eb6e3fd66` (1,973,336 bytes), built with `--sd-speed`. All 7 settings read the same data, and the speeds are in [How fast the card is read](#how-fast-the-card-is-read). Linux answered after 186 seconds. Boot files, partition table and p3 were unchanged.
 
 ## Lessons
 

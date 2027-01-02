@@ -963,6 +963,41 @@ def check_sd_modules(qemu, image, tree, directory, programs, card_kind):
     assert card is None or hashlib.sha256(card.read_bytes()).digest() == before, "the card changed"
 
 
+def check_sd_speed(qemu, image, tree, directory):
+    """Every setting reads the data of the card, which gets reading commands only."""
+    card = directory / "sd.img"
+    data = os.urandom(512 * 512)
+    with card.open("wb") as stream:
+        stream.truncate(64 * 1024 * 1024)
+        stream.seek(32768 * 512)
+        stream.write(data)
+    before = hashlib.sha256(card.read_bytes()).digest()
+
+    def session(user):
+        deadline = time.monotonic() + 30
+        while "sdspeed: done" not in (log := user.command("log")):
+            assert time.monotonic() < deadline, log
+            time.sleep(0.5)
+        print("\n".join("      " + line for line in log.splitlines() if "sdspeed" in line))
+        assert "sdspeed: done, 7/7 settings" in log, log
+        assert f"crc32 {zlib.crc32(data):08x}" in log, log
+
+    user = SdUser(directory, session)
+    user.thread.start()
+    user.machine = System(qemu, image, tree, directory, user, card=card)
+    try:
+        user.thread.join(300)
+        assert not user.thread.is_alive(), "the session did not end"
+        assert user.error is None, user.error
+        commands = {int(number) for number in re.findall(r"CMD(\d+)", user.machine.trace.read_text())}
+        assert commands <= {0, 2, 3, 6, 7, 8, 9, 12, 17, 18, 41, 55}, commands
+        assert {6, 12, 17, 18} <= commands, commands
+    finally:
+        user.machine.process.kill()
+        user.machine.process.wait()
+    assert hashlib.sha256(card.read_bytes()).digest() == before, "the card changed"
+
+
 def check_shell(qemu, image, tree, directory, keys=""):
     """The shell on the display takes what is typed on a USB keyboard."""
     machine = System(qemu, image, tree, directory, keyboard=True)
@@ -1071,6 +1106,8 @@ def main():
                         help="the last image, for the board, shows USB diagnostics if the network fails")
     parser.add_argument("--test-modules", action="store_true",
                         help="the last image, for the board, has the test module")
+    parser.add_argument("--sd-speed", action="store_true",
+                        help="the last image, for the board, measures how fast the SD card is read")
     parser.add_argument("--seconds", default="60",
                         help="how long the last image, for the board, runs")
     parser.add_argument("--only", help="run only scenarios containing this text")
@@ -1093,13 +1130,16 @@ def main():
     usb_storage = keep(build("--seconds", "0", "--serial-network", "--usb-storage-write"), "mantos-usb-storage")
     sd_modules = keep(build("--serial-network", "--sd-modules", "test-module", "missing-module",
                             "--startup", *STARTUP), "mantos-sd-modules")
+    sd_speed = keep(build("--serial-network", "--sd-speed", "--startup", *STARTUP),
+                    "mantos-sd-speed") if args.sd_speed else None
     # Built with --test-modules above; the card gets them, the image of sd_modules does not.
     programs = networked.parent.parent / "programs"
     # The image for the board must be the last one; board_build.sh takes it.
     image = build("--address", args.address)
     board = [*(["--seconds", args.seconds] if args.seconds != "60" else []),
              *(["--usb-diagnosis"] if args.usb_diagnosis else []),
-             *(["--test-modules"] if args.test_modules else []), *(SHELL if args.shell else [])]
+             *(["--test-modules"] if args.test_modules else []),
+             *(["--sd-speed"] if args.sd_speed else []), *(SHELL if args.shell else [])]
     if board:
         image = keep(image, "mantos-status")
         board_image = build("--address", args.address, *board)
@@ -1137,6 +1177,9 @@ def main():
             lambda path: check_failure(args.qemu, patched(image, path, present, fail), tree, path,
                                        STATUS_STAGE),
     }
+    if args.sd_speed:
+        cases["card speed: measured and only read"] = lambda path: check_sd_speed(
+            args.qemu, sd_speed, tree, path)
     if args.only:
         cases = {name: check for name, check in cases.items() if args.only in name}
     if args.shell:

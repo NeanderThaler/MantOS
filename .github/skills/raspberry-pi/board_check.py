@@ -27,6 +27,8 @@ parser.add_argument("--host", default="192.168.178.36")
 parser.add_argument("--programs", type=int, default=200)
 parser.add_argument("--stay", type=int, default=0,
                     help="seconds before the restart, so that the owner can try things; less than the image runs")
+parser.add_argument("--sd-speed", action="store_true",
+                    help="image built with --sd-speed: show what it measured, then restart")
 parser.add_argument("--std-dir", type=Path, help="run only ARMv6 Rust std checks from this directory")
 parser.add_argument("--rtl8188cus-probe", action="store_true",
                     help="verify the RTL8188CUS register read and then restart")
@@ -493,6 +495,15 @@ if options.rtl8188cus_probe or options.rtl8188cus_firmware or need_receive or op
     raise SystemExit(bool(failed))
 
 check("records", save_records)
+if options.sd_speed:
+    lines = [line for line in (ROOT / "target/board/log.txt").read_text(encoding="utf-8").splitlines()
+             if "sdspeed" in line]
+    print("\n".join(lines), flush=True)
+    if not any("sdspeed: done, 7/7 settings" in line for line in lines):
+        failed.append("card speed")
+    check("restart", restart)
+    say("ALL CORRECT" if not failed else f"FAILED: {failed}")
+    raise SystemExit(bool(failed))
 if options.std_dir:
     check("std", std_checks)
     check("records at the end", save_records)

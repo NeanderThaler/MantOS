@@ -46,6 +46,8 @@ pub mod process;
 pub mod random;
 #[cfg(target_arch = "arm")]
 pub mod sched;
+#[cfg(any(test, feature = "sd-speed"))]
+pub mod sd_speed;
 #[cfg(all(target_arch = "arm", not(feature = "tab")))]
 pub mod screen;
 #[cfg(all(target_arch = "arm", feature = "tab"))]
