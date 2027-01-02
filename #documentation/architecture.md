@@ -113,7 +113,7 @@ The tablet's bootloader loads the image at `0x20008000`. Its
 [entry code](../kernel/arm/tab/entry.S) turns off the MMU and data cache, clears
 BSS, and calls `mantos_arm_entry()`. The [build script](../kernel/arm/rust/build.rs)
 links with [native-log.ld](../kernel/arm/native-log.ld), a 64 KiB boot stack and a
-limit of 4 MiB. The first 24 MiB of RAM, from `0x20000000`, are never handed out
+limit of 4 MiB. The first 25 MiB of RAM, from `0x20000000`, are never handed out
 to programs. The feature `tab` selects the board; its memory is in
 [platform](../kernel/arm/rust/src/platform/mod.rs) and in the
 [ARM README](../kernel/arm/rust/README.md#galaxy-tab-s).

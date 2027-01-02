@@ -217,33 +217,28 @@ mod wireless {
     /// Call once, after the card was mounted and before the first thread.
     #[cfg(wifi_firmware_card)]
     pub unsafe fn load() -> bool {
-        use mantos_arm_smoke::{
-            memory,
-            tab::{storage, wifi_files},
-        };
+        use mantos_arm_smoke::tab::{storage, wifi_files};
 
-        // The kernel's own four MiB have no room for the files: a block of the
-        // memory for programs, which is kept if they are in it.
-        const LENGTH: usize = wifi_files::FIRMWARE_ROOM + wifi_files::NVRAM_ROOM;
-        const ORDER: usize = (LENGTH.next_power_of_two() / 4096).trailing_zeros() as usize;
         let off = || {
             let _ = writeln!(Console, "Wi-Fi: off, without its firmware");
             wifi_control::disable();
             false
         };
-        let Some(block) = memory::allocate_block(ORDER) else {
-            let _ = writeln!(Console, "Wi-Fi: no memory for the firmware");
-            return off();
+        let start = platform::TAB_WIFI_FILES as *mut u8;
+        // SAFETY: The layout keeps this RAM, which holds both rooms, from
+        // programs, and only this function takes it, once.
+        let (firmware, nvram) = unsafe {
+            core::ptr::write_bytes(start, 0, platform::TAB_WIFI_FILES_BYTES);
+            (
+                core::slice::from_raw_parts_mut(start, wifi_files::FIRMWARE_ROOM),
+                core::slice::from_raw_parts_mut(
+                    start.add(wifi_files::FIRMWARE_ROOM),
+                    wifi_files::NVRAM_ROOM,
+                ),
+            )
         };
-        // SAFETY: The block is at least this long and nothing else uses it.
-        let buffer = unsafe {
-            core::ptr::write_bytes(block, 0, LENGTH);
-            core::slice::from_raw_parts_mut(block, LENGTH)
-        };
-        let (firmware, nvram) = buffer.split_at_mut(wifi_files::FIRMWARE_ROOM);
         let Some((firmware_length, nvram_length)) = storage::load_wifi_firmware(firmware, nvram)
         else {
-            memory::free_block(block, ORDER);
             return off();
         };
         // SAFETY: Nothing else runs yet.

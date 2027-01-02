@@ -186,6 +186,8 @@ run_pi_build() {
     run_item pi-build/selftest python3 tools/build/arm_build.py --selftest
     # The tablet shares the code of the ARM kernel.
     run_item pi-build/tablet python3 tools/build/tablet_build.py --system
+    run_item pi-build/tablet-wifi-from-card \
+        python3 tools/build/tablet_build.py --system --wifi-from-card --out target/tab-card
 }
 
 run_docs() {

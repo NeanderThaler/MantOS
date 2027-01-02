@@ -23,7 +23,7 @@ Over the micro-USB cable, the PC sees the log and has a shell, see [USB console]
 | microSD | Controller `0x12220000`, card detect GPX2(4), GPY2(0) switches the card, supply LDO19 and signal lines LDO13 of the S2MPS11 |
 | 2D accelerator | FIMG2D 4.x at `0x10850000`, clocked with 333 MHz, memory management units at `0x10a60000` and `0x10a70000` |
 
-The tablet's kernel may take the first 4 MiB of RAM, because the Wi-Fi firmware is part of it (if it is in the image; read from the card, it takes 1 MiB of the memory for programs). The 16 MiB from `0x20800000` are reserved for the picture of the desktop.
+The tablet's kernel may take the first 4 MiB of RAM, because the Wi-Fi firmware is part of it (if it is in the image; read from the card, it is not). The 16 MiB from `0x20800000` are reserved for the picture of the desktop, and the MiB behind them for the Wi-Fi files from the card.
 
 ## 2D accelerator
 
@@ -114,7 +114,7 @@ The optional build-time autostart holds the network's name and the key derived f
 
 ### Firmware on the card
 
-**Untried on the tablet.** With `--wifi-from-card` instead of `--wifi <folder>`, the image does not contain the two files; `--env` and `--mac` work as above. Such an image is about 550 KiB smaller, so that `tools/trials/tablet/push.py` can send it ([issue #355](https://github.com/NeanderThaler/MantOS/issues/355)). MantOS reads the files from the [microSD card](#microsd-card) before it starts the chip:
+**Not yet working on the tablet:** a first try stopped for lack of memory for the files, and the fix is untried. With `--wifi-from-card` instead of `--wifi <folder>`, the image does not contain the two files; `--env` and `--mac` work as above. Such an image is about 550 KiB smaller, so that `tools/trials/tablet/push.py` can send it ([issue #355](https://github.com/NeanderThaler/MantOS/issues/355)). MantOS reads the files from the [microSD card](#microsd-card) before it starts the chip:
 
 | File on the card | Most bytes |
 | --- | --- |

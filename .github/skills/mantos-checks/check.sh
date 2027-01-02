@@ -53,6 +53,7 @@ host_checks() {
     run "Pi kernel $image" env CARGO_TARGET_DIR="$C/target/arm" python3 tools/build/arm_build.py $image
   done
   run "tablet kernel" python3 tools/build/tablet_build.py --system
+  run "tablet kernel, Wi-Fi from card" python3 tools/build/tablet_build.py --system --wifi-from-card --out target/tab-card
 }
 
 program_checks() {
@@ -192,6 +193,7 @@ auto_checks() {
       run "Pi kernel $image" env CARGO_TARGET_DIR="$C/target/arm" python3 tools/build/arm_build.py $image
     done
     run "tablet kernel" python3 tools/build/tablet_build.py --system
+    run "tablet kernel, Wi-Fi from card" python3 tools/build/tablet_build.py --system --wifi-from-card --out target/tab-card
   fi
   # Documentation and the Pi's images alone are no heavy run.
   case " $groups " in *" unit "*|*" pc-"*|*" pi-display "*|*" pi-system "*|*" pi-storage "*|*" pi-network "*) take_place ;; esac
