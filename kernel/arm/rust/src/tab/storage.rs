@@ -356,10 +356,9 @@ impl FileSystem for Files {
     }
 
     fn set_time(&mut self, time: u64) {
-        let _ = with(|storage| {
-            storage.volume.set_time(time);
-            storage.refresh_special_files();
-        });
+        // Only the time for later writes: nothing on the card changes, so the log
+        // and kernel files stay where they are. A write to any mount calls this.
+        let _ = with(|storage| storage.volume.set_time(time));
     }
 
     fn identity(&mut self, path: &str) -> Option<u64> {
