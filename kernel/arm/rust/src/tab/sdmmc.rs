@@ -3,8 +3,9 @@
 //!
 //! Nothing is expected from the bootloader: the driver sets the pins and
 //! switches the card off and on with GPY2[0] ("TF_EN" in Samsung's kernel). The
-//! card identifies itself at 400 kHz and then runs at 12 MHz with four data
-//! lines.
+//! card identifies itself at 400 kHz and then runs with four data lines at up
+//! to 25 MHz from the MPLL. Without a running MPLL, and after a transfer which
+//! failed, it runs at 12 MHz from the crystal.
 //!
 //! [`SdCard::init`] does not touch the PMIC. The slot also has two of its
 //! regulators, and Samsung's kernel switches the one of the signal lines off
@@ -20,6 +21,8 @@ use crate::block::{validate_sectors, BlockDevice, BlockError, Sector, SECTOR_SIZ
 
 const GPIO_BASE: usize = 0x1340_0000;
 const MAX_READ_SECTORS: usize = 128;
+/// The clock for data: the most a card takes without a switch to high speed.
+const DATA_HZ: u32 = 25_000_000;
 
 /// PMIC registers and the values which switch on, at 2.8 V, LDO13 (the card's
 /// signal lines) and LDO19 (its supply in the mainline device tree).
@@ -253,7 +256,7 @@ impl<R: Registers, C: FnMut() -> u32> SdCard<R, C> {
         if !self.block_addressing {
             self.checked(16, SECTOR_SIZE as u32)?;
         }
-        self.identity.clock_hz = self.mmc.set_clock(25_000_000)?;
+        self.identity.clock_hz = self.mmc.set_fast_clock(DATA_HZ)?;
         self.sectors = sectors;
         Ok(())
     }
@@ -324,6 +327,14 @@ impl<R: Registers, C: FnMut() -> u32> SdCard<R, C> {
             // "illegal command" which CMD12 may have left behind.
             let _ = self.mmc.abort(12, 0, Response::Short);
             let _ = self.mmc.command(13, self.rca, Response::Short);
+            // A transfer which fails at the fast clock is not tried with it
+            // again: the card stays on the crystal until it is initialized anew.
+            let refused = matches!(error, MmcError::Response { .. });
+            if !refused && self.identity.clock_hz > dwmmc::INPUT_HZ {
+                if let Ok(hz) = self.mmc.set_crystal_clock(DATA_HZ) {
+                    self.identity.clock_hz = hz;
+                }
+            }
         }
         result?;
         Ok(())
@@ -776,6 +787,23 @@ mod tests {
             .flat_map(|word| pattern(word as u32).to_le_bytes())
             .collect();
         assert_eq!(buffer.as_slice(), expected.as_slice());
+    }
+
+    #[test]
+    fn runs_at_25_mhz_and_falls_back_to_the_crystal_on_a_data_error() {
+        let mut card = card(false, Fault::None, 1);
+        // 24 MHz * 266 / 3 / 4 = 532 MHz.
+        let cmu = card.mmc.registers().1;
+        cmu.write(dwmmc::MPLL_CON0, dwmmc::PLL_RUNNING | 266 << 16 | 3 << 8 | 2);
+        cmu.write(dwmmc::SRC_TOP6, 1);
+        card.init().unwrap();
+        assert_eq!(card.identity().clock_hz, 24_181_818);
+        let mut run = [0; 2 * SECTOR_SIZE];
+        host(&mut card).fault = Fault::DataCrc;
+        assert_eq!(card.read_sectors(1, &mut run), Err(BlockError::ReadFailed));
+        assert_eq!(card.identity().clock_hz, dwmmc::INPUT_HZ);
+        host(&mut card).fault = Fault::None;
+        assert_eq!(card.read_sectors(1, &mut run), Ok(()));
     }
 
     #[test]

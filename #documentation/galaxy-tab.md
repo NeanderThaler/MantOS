@@ -198,6 +198,8 @@ This runs `kernel install FILE`, which writes the image and reads it back. The s
 
 MantOS reads the card in the slot and shows its files in `/sd`, where programs can also start (`/sd/mantos/bin/hello`). It takes FAT32, FAT16 or exFAT behind an MBR, a GPT or no partition table, and names any other file system without touching it. FAT32 files can be created, changed, renamed and deleted normally, including the FAT and directory updates needed for those operations. FAT16 and exFAT remain read-only because their drivers currently implement reads only. Raw sector writes are a separate, guarded operation: they remain limited to the prepared log file `mantos/log.txt` and prepared kernel files in `mantos/kernel` (see below), and those mappings are refreshed after filesystem changes. The log writer still accepts only a file which starts with zeros or its own `MANTOS LOG` line.
 
+The [driver](../kernel/arm/rust/src/tab/sdmmc.rs) reads runs of sectors with CMD18 and clocks the card with up to 25 MHz from the MPLL. After a transfer which fails it goes back to 12 MHz. exFAT still reads one sector at a time. Neither the runs nor the faster clock have been tried on the tablet.
+
 ### Disposable disk-program build
 
 `python3 tools/build/tablet_build.py --system --disk-programs --out NEW_DIRECTORY`
