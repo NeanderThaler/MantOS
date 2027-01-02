@@ -19,9 +19,9 @@ flowchart LR
 
 ## Packet path
 
-On the PC, the [e1000 driver](../kernel/x64/src/drivers/e1000.rs) supports PCI
-device `8086:100e`. It has 16 receive and 16 transmit descriptors, each with a
-2,048-byte buffer. Polling and IRQ completion call
+On the PC, the [e1000 driver](../drivers/e1000/src/lib.rs) supports PCI
+devices `8086:100e` and `8086:10d3`. It has 16 receive and 16 transmit
+descriptors, each with a 2,048-byte buffer. Polling and IRQ completion call
 [net/mod.rs](../kernel/x64/src/net/mod.rs), which passes frames to the shared
 stack and sends queued frames.
 

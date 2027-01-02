@@ -136,7 +136,9 @@ run_unit() {
     run_item unit/kernel/shared rust_host_tests kernel/shared
     run_item unit/kernel/x64 rust_host_tests kernel/x64
     run_item unit/kernel/warning-wrapper python3 -m unittest tools.rustc.rustc_kernel_warnings_test
+    run_item unit/drivers/e1000 rust_host_tests drivers/e1000
     run_item unit/drivers/qca9377 rust_host_tests drivers/qca9377
+    run_item unit/drivers/rtl8168 rust_host_tests drivers/rtl8168
     run_item unit/drivers/rtl8188cus rust_host_tests drivers/rtl8188cus
     run_item unit/pc-boot python3 tools/qemu/pc_boot_test.py
     run_item unit/boot-size python3 -m unittest tools/checks/pc/check_boot_sizes_test.py

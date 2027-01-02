@@ -9,7 +9,9 @@ path = "src/main.rs"
 
 [dependencies]
 mantos-core = { path = "../shared" }
+e1000 = { package = "mantos-e1000", path = "../../drivers/e1000" }
 qca9377 = { package = "mantos-qca9377", path = "../../drivers/qca9377" }
+rtl8168 = { package = "mantos-rtl8168", path = "../../drivers/rtl8168" }
 
 [profile.release]
 panic = "abort"
