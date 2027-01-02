@@ -5,6 +5,8 @@ pub mod board;
 pub mod boot_selection;
 pub use mantos_core::{block, fat32, filesystem, partition};
 pub mod card;
+#[cfg(any(test, feature = "sd-modules"))]
+pub mod card_modules;
 #[cfg(target_arch = "arm")]
 pub mod clock;
 #[cfg(target_arch = "arm")]
@@ -28,12 +30,15 @@ pub mod memory_map;
 pub mod mmio;
 #[cfg(target_arch = "arm")]
 pub mod native_card;
+// Both write to the card.
+#[cfg(not(feature = "sd-modules"))]
 pub mod native_log;
 #[cfg(target_arch = "arm")]
 pub mod network;
 #[cfg(any(test, all(target_arch = "arm", feature = "serial-network")))]
 mod serial_frame;
 pub mod platform;
+#[cfg(not(feature = "sd-modules"))]
 pub mod preallocated_log;
 #[cfg(any(target_arch = "arm", feature = "usb-thread"))]
 pub mod process;
