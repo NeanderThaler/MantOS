@@ -3,8 +3,67 @@
 import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
+from urllib.request import Request, urlopen
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def wsl_path(path):
+    """C:\\folder as /mnt/c/folder; other arguments stay as they are."""
+    match = re.match(r"^([A-Za-z]):[\\/](.*)$", path)
+    if match:
+        return f"/mnt/{match[1].lower()}/" + match[2].replace("\\", "/")
+    return path.replace("\\", "/") if "\\" in path and os.path.exists(path) else path
+
+
+def main_checkout(root=ROOT):
+    """The main checkout of the repository: a worktree has no .env and no cache of its own."""
+    git = root / ".git"
+    if not git.is_file():
+        return root
+    directory = git.read_text(encoding="utf-8").partition(":")[2].strip()
+    if os.name != "nt":
+        directory = wsl_path(directory)
+    # MAIN/.git/worktrees/NAME
+    return (root / directory).resolve().parents[2]
+
+
+def verify(data, name, size, digest):
+    """The data itself, if it has the pinned size and SHA-256."""
+    actual = hashlib.sha256(data).hexdigest()
+    if len(data) != size or actual != digest:
+        raise ValueError(
+            f"{name}: expected {size} bytes and SHA-256 {digest}, "
+            f"received {len(data)} bytes and SHA-256 {actual}"
+        )
+    return data
+
+
+def matches(path, size, digest):
+    """Whether the file exists with the pinned size and SHA-256."""
+    path = Path(path)
+    return (path.is_file() and path.stat().st_size == size
+            and hashlib.sha256(path.read_bytes()).hexdigest() == digest)
+
+
+def download(url):
+    request = Request(url, headers={"User-Agent": "MantOS-firmware-fetch"})
+    with urlopen(request, timeout=120) as response:
+        return response.read()
+
+
+def write_file(path, data):
+    """Write through a .part file, so that no half file stays under the real name."""
+    path = Path(path)
+    temporary = path.with_name(path.name + ".part")
+    try:
+        temporary.write_bytes(data)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def read_env(path):

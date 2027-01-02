@@ -49,6 +49,7 @@ pub mod usb_serial;
 pub mod ui;
 pub mod watchdog;
 pub mod wifi;
+pub mod wifi_files;
 #[cfg(all(target_arch = "arm", feature = "tab"))]
 pub mod wifi_link;
 #[cfg(all(target_arch = "arm", feature = "tab"))]
