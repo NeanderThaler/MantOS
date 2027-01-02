@@ -246,7 +246,9 @@ def _check_clock(telnet_port):
         host_start = time.monotonic()
         output = _read_until(client, b"msh> ")
         host_elapsed = time.monotonic() - host_start
-        match = re.search(rb"clock-us=(\d+) ticks=(\d+)", output)
+        match = re.search(
+            rb"clock-us=(\d+) ticks=(\d+) step-us=(\d+) read-ns=(\d+) backwards=(\d+)",
+            output)
         if not match:
             raise RuntimeError(f"clock comparison did not print both clocks: {output!r}")
         clock_seconds = int(match.group(1)) / 1_000_000
@@ -256,9 +258,14 @@ def _check_clock(telnet_port):
                 f"clock mismatch: guest={clock_seconds:.3f}s host={host_elapsed:.3f}s "
                 f"ticks={tick_seconds:.3f}s"
             )
+        # A clock which counts ticks would step by 10000 us. Even a loaded
+        # emulator reads it twice within a millisecond once in 10000 tries.
+        step, read_ns, backwards = (int(match.group(i)) for i in (3, 4, 5))
+        if not 1 <= step <= 1000 or backwards:
+            raise RuntimeError(f"clock is too coarse or goes backwards: {output!r}")
         print(
             f"PASS: 30 s clock={clock_seconds:.3f}s host={host_elapsed:.3f}s "
-            f"ticks={tick_seconds:.3f}s"
+            f"ticks={tick_seconds:.3f}s, step {step} us, read {read_ns} ns"
         )
     print("PASS: date is within two minutes of UTC and ping prints decimals")
 
