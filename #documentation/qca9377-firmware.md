@@ -15,9 +15,10 @@ The conversion uses two inputs:
 | `firmware-sdio-5.bin` | Linux `linux-firmware`, commit `6569e83cfaab540272bc7ae4a28957a00e9f8d1a`, path `ath10k/QCA9377/hw1.0/firmware-sdio-5.bin` | 617852 | `017b4ae7bdb5821ecb439fbf96d198421a57926918f2513db5fbd6d9c01debe6` |
 | `avm_fritz!wlanusb_stick_ac430_mu_mimo_x64_english_Build_061221.zip` | Official AVM AC 430 MU-MIMO Windows driver archive, supplied locally | 4489025 | `241ade932b9b3a66d3ad5ee2c8de446d469c3a6637fcf406d05167e921c4f394` |
 
-The script downloads the SDIO container from the pinned Linux URL unless `--sdio`
-is given. It deliberately does **not** download the AVM archive. The archive must
-be obtained from AVM's AC 430 MU-MIMO driver download and kept local. The
+[`fetch_proprietary.py`](../tools/build/proprietary/README.md) downloads both
+from their publishers, builds the pair and keeps everything in a cache which Git
+ignores. The converter itself downloads only the SDIO container, unless `--sdio`
+is given; the AVM archive is then given with `--avm-archive`. The
 conversion layout was checked against [`vkut7/ath10k-avm`, commit
 `8dbef7d6bfab736fb353d5126fab769bf1a35140`](https://github.com/vkut7/ath10k-avm/tree/8dbef7d6bfab736fb353d5126fab769bf1a35140).
 
@@ -36,12 +37,11 @@ The verified outputs are `firmware.bin` (600316 bytes, SHA-256
 
 ## Conversion and disk image
 
-From the repository root in WSL, set `AVM_ARCHIVE` to the local path of the AVM
-ZIP and run:
+From the repository root in WSL:
 
 ```sh
-python3 tools/build/qca9377_firmware.py --avm-archive "$AVM_ARCHIVE"
-export MANTOS_QCA_FIRMWARE="$PWD/target/qca9377-firmware"
+python3 tools/build/proprietary/fetch_proprietary.py pc
+export MANTOS_QCA_FIRMWARE="$(python3 tools/build/proprietary/fetch_proprietary.py pc --print-dir)"
 python3 tools/build.py pc
 ```
 
@@ -50,8 +50,9 @@ python3 tools/build.py pc
 both files into `/MantOS/firmware/qca9377/` of a new or updated image. Without
 the variable an update leaves the files of the image as they are.
 
-To avoid the SDIO download, also pass
-`--sdio /path/to/firmware-sdio-5.bin`. The converter parses the `QCA-ATH10K`
+With files of your own, run
+`python3 tools/build/qca9377_firmware.py --avm-archive "$AVM_ARCHIVE" [--sdio FILE]`,
+which writes the pair to `target/qca9377-firmware` by default. The converter parses the `QCA-ATH10K`
 container, requires IEs 0, 3, and 4, replaces IE 0 with
 `WLAN.TF.1.1.1-AVM-11.3.4.0`, IE 3 with the AVM WLAN image, and IE 4 with the AVM
 OTP image. It preserves the other IEs and the AVM board data. WLAN and OTP must
@@ -61,7 +62,7 @@ and SHA-256 hashes are checked before either output is replaced.
 To verify an existing local pair without downloading or converting:
 
 ```sh
-python3 tools/build/qca9377_firmware.py --offline
+python3 tools/build/qca9377_firmware.py --offline   # or with the cache folder as argument
 ```
 
 The output directory is ignored by Git. Do not add the AVM ZIP, extracted

@@ -8,6 +8,9 @@ from unittest import mock
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "proprietary"))
+import common
+import fetch_proprietary
 import qca9377_firmware as firmware
 
 
@@ -149,6 +152,26 @@ class FirmwareConversionTests(unittest.TestCase):
             self.expected_firmware,
         )
         self.assertEqual((self.destination / "board.bin").read_bytes(), self.board)
+
+    def test_cache_holds_inputs_and_pair_and_needs_no_network_afterwards(self):
+        cache = self.root / "cache"
+        folder = cache / fetch_proprietary.DEVICES["pc"]
+        folder.mkdir(parents=True)
+        (folder / firmware.AVM_ARCHIVE_NAME).write_bytes(self.archive_path.read_bytes())
+        with mock.patch.object(common, "download", return_value=self.sdio) as download:
+            self.assertEqual(fetch_proprietary.fetch("pc", cache), folder)
+        download.assert_called_once_with(firmware.SDIO_URL)
+        self.assertEqual((folder / "firmware.bin").read_bytes(), self.expected_firmware)
+        self.assertEqual((folder / OTP_NAME).read_bytes(), self.otp)
+
+        (folder / "firmware.bin").write_bytes(b"damaged")
+        with mock.patch.object(common, "download") as download:
+            fetch_proprietary.fetch("pc", cache)
+            self.assertEqual((folder / "firmware.bin").read_bytes(), self.expected_firmware)
+            with mock.patch.object(firmware, "convert") as convert:
+                fetch_proprietary.fetch("pc", cache)
+        download.assert_not_called()
+        convert.assert_not_called()
 
     def test_parse_container_rejects_malformed_and_truncated_inputs(self):
         header = firmware.MAGIC.ljust(12, b"\0")
