@@ -48,6 +48,7 @@ host_checks() {
   tests drivers/qca9377
   tests drivers/rtl8168
   tests drivers/rtl8188cus
+  tests drivers/smsc95xx
   run "PC kernel" make kernel64_image
   case "$mode" in pc-boot|pc-regression|pc-http) return ;; esac
   run "documentation and system calls" bash tools/run_tests.sh docs
@@ -206,6 +207,7 @@ auto_checks() {
     tests drivers/qca9377
     tests drivers/rtl8168
     tests drivers/rtl8188cus
+    tests drivers/smsc95xx
     pc_host_check
     program_checks
   elif want pc-build; then

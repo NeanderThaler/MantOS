@@ -38,6 +38,12 @@ class SelectTests(unittest.TestCase):
             ["docs", "unit", "pi-build"],
         )
 
+    def test_the_pi_ethernet_driver_is_checked_in_the_emulated_pi(self):
+        self.assertEqual(
+            select(["drivers/smsc95xx/src/lib.rs"]),
+            ["docs", "unit", "pi-build", "pi-system", "pi-network"],
+        )
+
     def test_a_tablet_change_needs_no_emulator(self):
         self.assertEqual(select(["kernel/arm/rust/src/tab/charger.rs"]), ["docs", "unit", "pi-build"])
         self.assertEqual(select(["tools/checks/tablet/check_probe.py"]), ["docs", "unit", "pi-build"])
