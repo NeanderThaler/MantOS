@@ -44,8 +44,11 @@ host_checks() {
   case "$mode" in pi-*) return ;; esac
   tests kernel/shared
   tests kernel/x64
+  tests drivers/e1000
   tests drivers/qca9377
+  tests drivers/rtl8168
   tests drivers/rtl8188cus
+  tests drivers/smsc95xx
   run "PC kernel" make kernel64_image
   case "$mode" in pc-boot|pc-regression|pc-http) return ;; esac
   run "documentation and system calls" bash tools/run_tests.sh docs
@@ -53,6 +56,7 @@ host_checks() {
     run "Pi kernel $image" env CARGO_TARGET_DIR="$C/target/arm" python3 tools/build/arm_build.py $image
   done
   run "tablet kernel" python3 tools/build/tablet_build.py --system
+  run "tablet kernel, Wi-Fi from card" python3 tools/build/tablet_build.py --system --wifi-from-card --out target/tab-card
 }
 
 program_checks() {
@@ -192,14 +196,18 @@ auto_checks() {
       run "Pi kernel $image" env CARGO_TARGET_DIR="$C/target/arm" python3 tools/build/arm_build.py $image
     done
     run "tablet kernel" python3 tools/build/tablet_build.py --system
+    run "tablet kernel, Wi-Fi from card" python3 tools/build/tablet_build.py --system --wifi-from-card --out target/tab-card
   fi
   # Documentation and the Pi's images alone are no heavy run.
   case " $groups " in *" unit "*|*" pc-"*|*" pi-display "*|*" pi-system "*|*" pi-storage "*|*" pi-network "*) take_place ;; esac
   if want unit; then
     tests kernel/shared
     tests kernel/x64
+    tests drivers/e1000
     tests drivers/qca9377
+    tests drivers/rtl8168
     tests drivers/rtl8188cus
+    tests drivers/smsc95xx
     pc_host_check
     program_checks
   elif want pc-build; then

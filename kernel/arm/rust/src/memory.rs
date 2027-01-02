@@ -844,7 +844,7 @@ mod tests {
     extern crate std;
 
     use super::*;
-    use crate::platform::{PI, TAB, TAB_LOG, TAB_SCREEN};
+    use crate::platform::{PI, TAB, TAB_LOG, TAB_SCREEN, TAB_WIFI_FILES};
     use mantos_core::blocks::usable_ranges;
     use std::boxed::Box;
     use std::collections::BTreeMap;
@@ -1115,6 +1115,8 @@ mod tests {
         let entry = |address: usize| table[address / SECTION];
         assert_eq!(entry(0x2000_8000), 0x2000_040e);
         assert_eq!(entry(0x2040_0000), 0x2040_1412);
+        // The Wi-Fi files are cached, closed to programs and, below, not handed out.
+        assert_eq!(entry(TAB_WIFI_FILES), 0x2180_041e);
         assert_eq!(entry(0x2600_0000), 0x2600_1412);
         assert_eq!(entry(0x2650_0000), 0x2650_041e);
         assert_eq!(entry(0x1000_0000), 0x1000_0416);
@@ -1128,6 +1130,6 @@ mod tests {
         let mut ranges = Vec::new();
         let kernel = [(0, (TAB.ram_start + TAB.reserved * SECTION) as u64)];
         usable_ranges(map.regions(), &kernel, &mut |start, end| ranges.push((start, end)));
-        assert_eq!(ranges, [(0x2180_0000, 0x25f0_0000), (0x2650_0000, 0x4000_0000)]);
+        assert_eq!(ranges, [(0x2190_0000, 0x25f0_0000), (0x2650_0000, 0x4000_0000)]);
     }
 }

@@ -52,7 +52,7 @@ def output(*args):
 
 def build(directory, ethernet=False, native_log=False, write=False, sd_log=False, display=False,
           kernel=None, serial_network=False, usb_diagnosis=False, test_modules=False,
-          usb_storage_write=False, sd_modules=False):
+          usb_storage_write=False, sd_modules=False, sd_speed=False):
     # These read their programs from the card.
     reads_card = kernel in ("mantos-system", "mantos-desktop")
     for command in ("cargo", "rustup", "readelf", PREFIX + "ar", PREFIX + "ld",
@@ -114,7 +114,7 @@ def build(directory, ethernet=False, native_log=False, write=False, sd_log=False
         ("hdmi-desktop", kernel == "mantos-desktop"),
         ("usb-diagnosis", usb_diagnosis), ("test-modules", test_modules),
         ("usb-storage-write", usb_storage_write), ("sd-read", reads_card),
-        ("sd-modules", sd_modules)) if enabled]
+        ("sd-modules", sd_modules), ("sd-speed", sd_speed)) if enabled]
     features = ["--features", ",".join(selected)] if selected else []
     messages = output(*cargo, "--bin", name, *features, *cpu)
     firmware, = [
@@ -457,6 +457,8 @@ if __name__ == "__main__":
     parser.add_argument("--sd-modules", nargs="+", metavar="NAME",
                         help="with --system: run these modules from /MantOS/kernel on partition p3 "
                              "of the SD card, beside the programs; not yet tried on the board")
+    parser.add_argument("--sd-speed", action="store_true",
+                        help="with --system: measure at boot how fast the SD card is read; only reads")
     parser.add_argument("--serial-network", action="store_true",
                         help="with --system: use the second serial port as network, for QEMU")
     parser.add_argument("--usb-diagnosis", action="store_true",
@@ -513,6 +515,8 @@ if __name__ == "__main__":
     if args.sd_modules and (len(args.sd_modules) > 8 or not all(
             re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", name) for name in args.sd_modules)):
         parser.error("--sd-modules takes up to 8 names of small letters, digits and '-'")
+    if args.sd_speed and (not args.system or args.sd_modules):
+        parser.error("--sd-speed requires --system and excludes --sd-modules")
     if args.serial_network and not args.system:
         parser.error("--serial-network requires --system")
     if args.usb_storage_write and not args.system:
@@ -567,7 +571,7 @@ if __name__ == "__main__":
         linked, firmware, image = build(directory, args.ethernet, args.native_log, args.write,
                                         args.sd_log, args.display, kernel, args.serial_network,
                                         args.usb_diagnosis, args.test_modules,
-                                        args.usb_storage_write, bool(args.sd_modules))
+                                        args.usb_storage_write, bool(args.sd_modules), args.sd_speed)
         if args.check:
             if args.display:
                 subprocess.run([sys.executable, CHECKS / "check_display.py", image,

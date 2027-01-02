@@ -43,8 +43,11 @@ def run_in_wsl(arguments):
     script = (f"cd {shlex.quote(wsl_path(str(ROOT)))} && "
               f"source .github/skills/mantos-checks/env.sh && {command}")
     environment = dict(os.environ)
-    if "MANTOS_PASSWORD" in environment:
-        environment["WSLENV"] = ":".join(filter(None, [environment.get("WSLENV"), "MANTOS_PASSWORD"]))
+    if "MANTOS_QCA_FIRMWARE" in environment:
+        environment["MANTOS_QCA_FIRMWARE"] = wsl_path(environment["MANTOS_QCA_FIRMWARE"])
+    for name in ("MANTOS_PASSWORD", "MANTOS_QCA_FIRMWARE"):
+        if name in environment:
+            environment["WSLENV"] = ":".join(filter(None, [environment.get("WSLENV"), name]))
     return subprocess.run(["wsl.exe", "bash", "-lc", script], env=environment).returncode
 
 

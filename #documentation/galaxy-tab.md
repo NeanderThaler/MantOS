@@ -23,7 +23,7 @@ Over the micro-USB cable, the PC sees the log and has a shell, see [USB console]
 | microSD | Controller `0x12220000`, card detect GPX2(4), GPY2(0) switches the card, supply LDO19 and signal lines LDO13 of the S2MPS11 |
 | 2D accelerator | FIMG2D 4.x at `0x10850000`, clocked with 333 MHz, memory management units at `0x10a60000` and `0x10a70000` |
 
-The tablet's kernel may take the first 4 MiB of RAM, because the Wi-Fi firmware is part of it (if it is in the image; read from the card, it takes 1 MiB of the memory for programs). The 16 MiB from `0x20800000` are reserved for the picture of the desktop.
+The tablet's kernel may take the first 4 MiB of RAM, because the Wi-Fi firmware is part of it (if it is in the image; read from the card, it is not). The 16 MiB from `0x20800000` are reserved for the picture of the desktop, and the MiB behind them for the Wi-Fi files from the card.
 
 ## 2D accelerator
 
@@ -114,7 +114,7 @@ The optional build-time autostart holds the network's name and the key derived f
 
 ### Firmware on the card
 
-**Untried on the tablet.** With `--wifi-from-card` instead of `--wifi <folder>`, the image does not contain the two files; `--env` and `--mac` work as above. Such an image is about 550 KiB smaller, so that `tools/trials/tablet/push.py` can send it ([issue #355](https://github.com/NeanderThaler/MantOS/issues/355)). MantOS reads the files from the [microSD card](#microsd-card) before it starts the chip:
+On 2027-01-02 an image pushed from memory read both files from the card and started the chip. With `--wifi-from-card` instead of `--wifi <folder>`, the image does not contain the two files; `--env` and `--mac` work as above. Such an image is about 550 KiB smaller, so that `tools/trials/tablet/push.py` can send it ([issue #355](https://github.com/NeanderThaler/MantOS/issues/355)). MantOS reads the files from the [microSD card](#microsd-card) before it starts the chip:
 
 | File on the card | Most bytes |
 | --- | --- |
@@ -199,6 +199,8 @@ This runs `kernel install FILE`, which writes the image and reads it back. Any r
 ## microSD card
 
 MantOS reads the card in the slot and shows its files in `/sd`, where programs can also start (`/sd/mantos/bin/hello`). It takes FAT32, FAT16 or exFAT behind an MBR, a GPT or no partition table, and names any other file system without touching it. FAT32 files can be created, changed, renamed and deleted normally, including the FAT and directory updates needed for those operations. FAT16 and exFAT remain read-only because their drivers currently implement reads only. Raw sector writes are a separate, guarded operation: they remain limited to the prepared log file `mantos/log.txt` and prepared kernel files in `mantos/kernel` (see below), and those mappings are refreshed after filesystem changes. The log writer still accepts only a file which starts with zeros or its own `MANTOS LOG` line.
+
+The [driver](../kernel/arm/rust/src/tab/sdmmc.rs) reads runs of sectors with CMD18 and clocks the card with up to 25 MHz from the MPLL. After a transfer which fails it goes back to 12 MHz. On the tablet (2027-01-02, loaded with `push.py`, with the fix of [#362](https://github.com/NeanderThaler/MantOS/pull/362)), the card ran at 24181 kHz and copying a file of 13 MB from it to `/tmp` went from 0.6 to 1.27 MB/s with the same checksum. That is far below what the card and four data lines allow; the reason is not known yet. Writing was not tested on its own.
 
 ### Programs of the system
 

@@ -235,8 +235,9 @@ static mut LOG: Log = Log::new();
 static mut OUTPUT: [u8; CAPACITY] = [0; CAPACITY];
 
 #[cfg(feature = "usb-thread")]
+/// Milliseconds of the microsecond clock, for the log and the USB thread.
 pub fn time_ms() -> u64 {
-    crate::sched::cpu_stats().0 * 10
+    crate::clock::now_us() / 1000
 }
 
 #[cfg(all(not(feature = "usb-thread"), target_arch = "arm"))]

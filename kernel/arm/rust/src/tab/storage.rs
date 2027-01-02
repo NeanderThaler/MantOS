@@ -159,6 +159,15 @@ impl BlockDevice for Reported {
         result
     }
 
+    fn read_sectors(&mut self, lba: u64, buffer: &mut [u8]) -> Result<(), BlockError> {
+        let mut result = self.card.read_sectors(lba, buffer);
+        if result.is_err() {
+            self.report();
+            result = self.card.read_sectors(lba, buffer);
+        }
+        result
+    }
+
     fn write_sector_data(&mut self, lba: u64, buffer: &Sector) -> Result<(), BlockError> {
         let result = self.card.write_sector(lba, buffer);
         if result.is_err() {
@@ -329,10 +338,9 @@ impl FileSystem for Files {
     }
 
     fn set_time(&mut self, time: u64) {
-        let _ = with(|storage| {
-            storage.volume.set_time(time);
-            storage.refresh_special_files();
-        });
+        // Only the time for later writes: nothing on the card changes, so the log
+        // and kernel files stay where they are. A write to any mount calls this.
+        let _ = with(|storage| storage.volume.set_time(time));
     }
 
     fn identity(&mut self, path: &str) -> Option<u64> {

@@ -34,6 +34,7 @@ struct Device {
     fail_write_at_lba: Vec<(usize, u64)>,
     write_calls: usize,
     multi_writes: usize,
+    reads: usize,
     /// Writes since the start in groups; a flush ends a group.
     groups: Vec<Vec<(u64, Sector)>>,
 }
@@ -49,6 +50,7 @@ impl Device {
             fail_write_at_lba: Vec::new(),
             write_calls: 0,
             multi_writes: 0,
+            reads: 0,
             groups: vec![Vec::new()],
         }
     }
@@ -69,6 +71,7 @@ impl BlockDevice for Device {
     }
 
     fn read_sector_data(&mut self, lba: u64, buffer: &mut Sector) -> Result<(), BlockError> {
+        self.reads += 1;
         if self.fail_read_lba == Some(lba) {
             return Err(BlockError::ReadFailed);
         }
@@ -439,6 +442,48 @@ fn add_long_file(device: &mut FakeDevice) {
     let mut file = [0; SECTOR_SIZE];
     file[..text.len()].copy_from_slice(text);
     device.set_sector(DATA_LBA + 2, &file);
+}
+
+#[test]
+fn a_file_found_once_is_not_searched_again() {
+    let mut fat = mounted();
+    let mut output = [0; 8];
+    let identity = FileSystem::identity(&mut fat, "hello.txt");
+    assert!(identity.is_some());
+    let reads = fat.device().reads;
+
+    assert_eq!(FileSystem::identity(&mut fat, "hello.txt"), identity);
+    assert!(FileSystem::is_file(&mut fat, "hello.txt"));
+    assert_eq!(fat.file_size("hello.txt").unwrap(), 5);
+    assert_eq!(fat.device().reads, reads);
+    // Only the data, not the folder.
+    assert_eq!(fat.read_file_range("hello.txt", 0, &mut output), Ok(5));
+    assert_eq!(&output[..5], b"hello");
+    assert_eq!(fat.device().reads, reads + 1);
+}
+
+#[test]
+fn a_change_forgets_where_a_file_was() {
+    let mut fat = mounted();
+    assert_eq!(fat.file_size("hello.txt").unwrap(), 5);
+    append(&mut fat, "hello.txt", b" again").unwrap();
+    assert_eq!(fat.file_size("hello.txt").unwrap(), 11);
+
+    fat.rename("hello.txt", "other.txt").unwrap();
+    assert!(!FileSystem::is_file(&mut fat, "hello.txt"));
+    assert_eq!(fat.file_size("other.txt").unwrap(), 11);
+    fat.delete_file("other.txt").unwrap();
+    assert!(!FileSystem::is_file(&mut fat, "other.txt"));
+}
+
+#[test]
+fn a_change_through_the_device_is_seen() {
+    let mut fat = mounted();
+    assert_eq!(fat.file_size("hello.txt").unwrap(), 5);
+    let mut root = fat.device().sectors[ROOT_LBA as usize];
+    put_u32(&mut root, 28, 3);
+    fat.device_mut().set_sector(ROOT_LBA, &root);
+    assert_eq!(fat.file_size("hello.txt").unwrap(), 3);
 }
 
 #[test]

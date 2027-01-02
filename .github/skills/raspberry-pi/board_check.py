@@ -27,6 +27,8 @@ parser.add_argument("--host", default="192.168.178.36")
 parser.add_argument("--programs", type=int, default=200)
 parser.add_argument("--stay", type=int, default=0,
                     help="seconds before the restart, so that the owner can try things; less than the image runs")
+parser.add_argument("--sd-speed", action="store_true",
+                    help="image built with --sd-speed: show what it measured, then restart")
 parser.add_argument("--std-dir", type=Path, help="run only ARMv6 Rust std checks from this directory")
 parser.add_argument("--rtl8188cus-probe", action="store_true",
                     help="verify the RTL8188CUS register read and then restart")
@@ -140,6 +142,21 @@ shell = Shell()
 password = PASSWORD
 work = Path(tempfile.mkdtemp())
 files = f"http://{HOST}:8080"
+
+
+def clock():
+    """The microsecond clock against the clock of this PC."""
+    started = time.perf_counter()
+    output = shell.run("worker clock 5")
+    host = time.perf_counter() - started
+    match = re.search(r"clock-us=(\d+) ticks=\d+ step-us=(\d+) read-ns=(\d+) backwards=(\d+)", output)
+    assert match, repr(output)
+    micros, step, read_ns, backwards = map(int, match.groups())
+    # The counter of the board has steps of 1 us; one read takes a few of them. The
+    # time here also holds the network and the start of the program.
+    assert 1 <= step <= 20 and not backwards, output
+    assert abs(micros / 1_000_000 - host) < 0.5, (micros, host)
+    return f"{micros / 1_000_000:.4f} s, here {host:.4f} s, step {step} us, read {read_ns} ns"
 
 
 def shows(command, wanted):
@@ -493,6 +510,15 @@ if options.rtl8188cus_probe or options.rtl8188cus_firmware or need_receive or op
     raise SystemExit(bool(failed))
 
 check("records", save_records)
+if options.sd_speed:
+    lines = [line for line in (ROOT / "target/board/log.txt").read_text(encoding="utf-8").splitlines()
+             if "sdspeed" in line]
+    print("\n".join(lines), flush=True)
+    if not any("sdspeed: done, 7/7 settings" in line for line in lines):
+        failed.append("card speed")
+    check("restart", restart)
+    say("ALL CORRECT" if not failed else f"FAILED: {failed}")
+    raise SystemExit(bool(failed))
 if options.std_dir:
     check("std", std_checks)
     check("records at the end", save_records)
@@ -505,6 +531,7 @@ check("messages between programs", shows("messages test", "messages-test ok"))
 check("speed of messages", shows("messages speed", " us"))
 check("name lookup", shows("nslookup example.com", "Address: "))
 check("ping to the internet", shows("ping -c 2 example.com", " received"))
+check("clock", clock)
 check("alloc", shows("worker heap 7 500", "heap ok"))
 check("compress with a foreign crate", shows("worker pack 102400", "pack ok 102400"))
 check("a crash is named", shows("worker fault", "Program stopped by a fault"))

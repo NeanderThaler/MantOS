@@ -4,7 +4,7 @@
 
 use core::fmt::Write;
 
-use mantos_core::block::{BlockDevice, BlockError, Sector};
+use mantos_core::block::{BlockDevice, BlockError, Sector, SECTOR_SIZE};
 use mantos_core::files::{read_set, FileSystem, RamEntry, SetFile};
 use mantos_core::sha256::Sha256;
 
@@ -13,6 +13,8 @@ pub const MAX_PROGRAMS: usize = 32;
 /// Entries of the root of an image, with `bin`.
 const ROOT_ENTRIES: usize = 8;
 const EMPTY: RamEntry<'static> = RamEntry::file("", &[]);
+/// Sectors which are read between two looks at the time.
+const PART: usize = 64;
 
 pub struct Program {
     pub name: &'static str,
@@ -53,6 +55,18 @@ impl<B: BlockDevice, C: FnMut() -> u32> BlockDevice for Limited<'_, B, C> {
             return Err(BlockError::ReadFailed);
         }
         self.device.read_sector_data(lba, buffer)
+    }
+
+    /// Passes runs on, so that the card can send them with one command. The
+    /// time is checked between the parts.
+    fn read_sectors(&mut self, lba: u64, buffer: &mut [u8]) -> Result<(), BlockError> {
+        for (number, part) in buffer.chunks_mut(PART * SECTOR_SIZE).enumerate() {
+            if (self.clock)().wrapping_sub(self.started) >= self.limit {
+                return Err(BlockError::ReadFailed);
+            }
+            self.device.read_sectors(lba + (number * PART) as u64, part)?;
+        }
+        Ok(())
     }
 }
 
@@ -208,6 +222,7 @@ impl Memory for FileMemory {
 /// partition p3.
 #[cfg(all(target_arch = "arm", feature = "sd-read", not(feature = "tab")))]
 pub mod pi {
+    use core::fmt::Write;
     use core::ptr::{addr_of_mut, write_volatile};
 
     use mantos_core::fat32::Fat32;
@@ -220,13 +235,11 @@ pub mod pi {
         mmio::Mmio,
         native_card::{self, native_log_feed_watchdog},
         process,
-        sdhost::SdHost,
+        sdhost::{SdHost, SAFE_HZ},
     };
 
     /// Partition p3, counted from zero.
     pub const PARTITION: usize = 2;
-    /// 10 MHz from the 250 MHz core clock; SDCDIV holds the divider minus two.
-    const DATA_DIVIDER: u32 = 23;
     /// For finding the card and reading the programs. The watchdog is refreshed
     /// only while parts of files arrive, and never past this deadline.
     const LIMIT_US: u32 = 30_000_000;
@@ -244,11 +257,13 @@ pub mod pi {
     /// As for [`native_card::initialize`].
     pub unsafe fn find(dtb: usize) -> Option<Card> {
         let started = board::now();
+        let core_hz = native_card::core_clock();
         let card = match native_card::initialize(dtb, memory::MEMORY_START as u64) {
-            Ok((mut host, _)) => host
-                .set_clock_divider(DATA_DIVIDER)
-                .ok()
-                .map(|()| Card { host, started }),
+            Ok((mut host, card)) => host.set_clock(core_hz, SAFE_HZ).ok().map(|()| {
+                // A card which refuses is read slowly; `mount` tells why.
+                let _ = host.use_fast_reads(card.rca, core_hz);
+                Card { host, started }
+            }),
             Err(_) => None,
         };
         if card.is_none() {
@@ -303,6 +318,11 @@ pub mod pi {
             {
                 root = crate::card_modules::add_from(&mut host, root);
             }
+            if let Some(error) = host.fallback() {
+                let _ = writeln!(console::Console, "sd: read slowly after {error:?}");
+            }
+            // One data line again, as before MantOS used the card.
+            host.use_safe_reads();
             board::drain();
         }
         process::mount(RamFileSystem::new(root));

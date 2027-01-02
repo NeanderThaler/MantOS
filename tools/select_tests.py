@@ -62,6 +62,9 @@ def _for_path(path):
         return groups
     if path.startswith("drivers/rtl8188cus/"):
         return {UNIT, PI_BUILD}
+    # Only the Pi has this adapter, and its emulator has checks for it.
+    if path.startswith("drivers/smsc95xx/"):
+        return {UNIT, PI_BUILD, PI_SYSTEM, PI_NETWORK}
     if path.startswith("drivers/"):
         return {UNIT, PC_BUILD, PC_REGRESSION}
     if path.startswith("boot/"):

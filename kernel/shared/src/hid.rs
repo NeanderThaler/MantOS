@@ -395,7 +395,10 @@ impl BootKeyboard {
             if let Some(key) = usage_key(self.repeated) {
                 events.push(KeyEvent::new(key.0, key.1, true));
             }
-            self.repeat_ms = now_ms + 40;
+            // From the planned time, so that a caller which looks a little early or
+            // late keeps the rate. After a longer pause the rhythm starts again.
+            let next = self.repeat_ms + 40;
+            self.repeat_ms = if next > now_ms { next } else { now_ms + 40 };
         }
         events
     }

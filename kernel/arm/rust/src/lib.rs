@@ -47,13 +47,19 @@ pub mod process;
 pub mod random;
 #[cfg(target_arch = "arm")]
 pub mod sched;
+#[cfg(any(test, feature = "sd-speed"))]
+pub mod sd_speed;
 #[cfg(all(target_arch = "arm", not(feature = "tab")))]
 pub mod screen;
 #[cfg(all(target_arch = "arm", feature = "tab"))]
 #[path = "tab/picture.rs"]
 pub mod screen;
 pub mod sdhost;
-#[cfg(all(target_arch = "arm", feature = "usb-thread", not(feature = "serial-network")))]
+// Host builds leave out the adapter below and would report the crate as unused.
+use ::smsc95xx as _;
+// Only the system's USB thread with real USB calls it.
+#[cfg(any(target_arch = "arm", test))]
+#[allow(dead_code)]
 mod smsc95xx;
 pub mod spi;
 pub mod st7789;

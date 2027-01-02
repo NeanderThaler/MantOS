@@ -20,6 +20,8 @@ use mantos_core::settings;
 
 #[cfg(feature = "hdmi")]
 use mantos_arm_smoke::hdmi;
+#[cfg(feature = "sd-speed")]
+use mantos_arm_smoke::sd_speed;
 #[cfg(feature = "usb-thread")]
 use mantos_arm_smoke::usb_files;
 use mantos_arm_smoke::{
@@ -368,10 +370,19 @@ pub extern "C" fn mantos_arm_entry(dtb: usize) -> ! {
         hdmi::initialize(dtb);
         network::configure(NETWORK, mac);
         // The card driver starts with the caches off, and then needs memory.
+        #[cfg(feature = "sd-speed")]
+        let speed = sd_speed::pi::find(dtb);
+        #[cfg(not(feature = "sd-speed"))]
         let card = card_programs::pi::find(dtb);
         if !memory::initialize(dtb) {
             fail(Stage::Board);
         }
+        // The measurement first; the programs then find the card again.
+        #[cfg(feature = "sd-speed")]
+        let card = {
+            sd_speed::pi::run(speed);
+            card_programs::pi::find(dtb)
+        };
         card_programs::pi::mount(card, &PROGRAMS, &FILES);
         interrupts::initialize();
         random::start();

@@ -24,10 +24,11 @@ The 64-bit Rust kernel has independent Rust driver modules:
 - [timer.rs](../kernel/x64/src/drivers/timer.rs): 100 Hz PIT tick counter.
 - [ata.rs](../kernel/x64/src/drivers/ata.rs): primary-master ATA/IDE PIO sector reads, writes, and flushes. Every wait treats status `ERR` or device fault `DF` as an error.
 - [ahci.rs](../kernel/x64/src/drivers/ahci.rs): explicit post-boot access only. AHCI does not select or write a boot volume. In `msh`, use `sata mount PORT [p1|p2|p3|p4]` to read at `/sata`, `sata mount PORT [PARTITION] --rw` to allow writes, and `sata unmount` to flush and detach. Only 512-byte logical sectors and primary MBR FAT32 partitions on the first AHCI controller are supported. Omit the partition only when the disk has one FAT32 partition. After a command failure the port is blocked until reboot; a failed write may already have reached the requested sector and is never retried by the driver. AHCI hot-plug, GPT, and physical-hardware operation are not validated.
-- [e1000.rs](../kernel/x64/src/drivers/e1000.rs): e1000 receive/transmit rings. Software queues frames with `TDT`; it does not write the card-owned `TDH` while transmission is active.
-- [rtl8168.rs](../kernel/x64/src/drivers/rtl8168.rs): Realtek RTL8168/8111 and RTL8139C+. Polled at every timer tick; reports the cable state. Tested in QEMU with the 8139C+ only.
+- [drivers/e1000](../drivers/e1000/src/lib.rs): e1000 and e1000e receive/transmit rings. Software queues frames with `TDT`; it does not write the card-owned `TDH` while transmission is active.
+- [drivers/rtl8168](../drivers/rtl8168/src/lib.rs): Realtek RTL8168/8111 and RTL8139C+. Polled at every timer tick; reports the cable state. Tested in QEMU with the 8139C+ only.
+- Both network crates know nothing of a kernel. They reach the card only through their `Registers` trait and use the DMA memory their user supplies. [e1000.rs](../kernel/x64/src/drivers/e1000.rs) and [rtl8168.rs](../kernel/x64/src/drivers/rtl8168.rs) find the card on the PCI bus and do that for the PC kernel.
 - [nic.rs](../kernel/x64/src/drivers/nic.rs): uses whichever of the two adapters is there.
-- [drivers/qca9377](../drivers/qca9377/src/lib.rs): the driver of the [QCA9377 USB Wi-Fi stick](qca9377-firmware.md), a crate of its own without any part of a kernel, so that a program can use it as well. It reaches the stick only through its `Transport` trait; [xhci/device.rs](../kernel/x64/src/drivers/xhci/device.rs) implements that for the PC kernel, and the [module `wifi`](qca9377-firmware.md#the-driver-as-a-module-pc) through its [USB access](modules.md#a-usb-device-for-a-module-pc).
+- [drivers/qca9377](../drivers/qca9377/src/lib.rs): the driver of the [QCA9377 USB Wi-Fi stick](qca9377-firmware.md), a crate of its own without any part of a kernel, so that a program can use it as well. It reaches the stick only through its `Transport` trait; on the PC the [module `wifi`](qca9377-firmware.md#the-module-pc) implements that through its [USB access](modules.md#a-usb-device-for-a-module-pc).
 - [xhci.rs](../kernel/x64/src/drivers/xhci.rs): USB 3 host controller of the PC, see below. Tested in QEMU, and on an Intel 8 series board with a USB mouse.
 - [block.rs](../kernel/shared/src/block.rs): block-device interface used by the filesystem.
 - [idt.rs](../kernel/x64/src/arch/x86_64/idt.rs): 64-bit IDT, PIC remapping, and IRQ dispatch.
@@ -54,15 +55,11 @@ If the only successful mount comes from a disk with exactly one MBR entry, it ke
 
 A transfer is polled to its end while the other programs wait; input and network go on. The system still runs from its copy in memory, even if the boot stick is mounted; writing there does not change the running system. Ordinary file replacement is not a kernel-set update or a power-loss-safe installation: the loader also checks the kernel-set manifest and hash, and a shell copy can leave a partial file on failure. Removal is not noticed; reads then fail. A device that cannot be read during enumeration is tried three times, after the first one asked once before it gets its address; after the address the driver waits, which the card reader of the tested board needs.
 
-One further device, which `/MantOS/conf/devices.yml` names, can belong to a [module](modules.md#a-usb-device-for-a-module-pc); without that file, the kernel's Wi-Fi driver takes the stick. Only that device is noticed when it is unplugged and looked for again when it is plugged in. No step keeps the controller while it waits for a transfer; while the device is set up or released, other threads pause and the keyboard and mouse are read by the waits.
+One further device, which `/MantOS/conf/devices.yml` names, can belong to a [module](modules.md#a-usb-device-for-a-module-pc). Only that device is noticed when it is unplugged and looked for again when it is plugged in. No step keeps the controller while it waits for a transfer; while the device is set up or released, other threads pause and the keyboard and mouse are read by the waits.
 
 In QEMU: `-device qemu-xhci,id=x -device usb-kbd,bus=x.0 -device usb-mouse,bus=x.0`. QEMU then sends its keystrokes to the USB keyboard.
 
-The experimental QCA9377 USB driver also configures the stick's bulk endpoints. Its
-firmware and board data are local build inputs, not repository files; see
-[QCA9377 USB firmware](qca9377-firmware.md) for the pinned source, hashes, license
-texts, and build commands. Firmware startup was verified on the physical stick;
-clean scanning and the current driver changes still need validation.
+The QCA9377 USB Wi-Fi stick is driven by the [module `wifi`](qca9377-firmware.md#the-module-pc), not by the kernel. Its firmware and board data are local files on the system's disk, not part of the repository; see [QCA9377 USB firmware](qca9377-firmware.md).
 
 ## USB HID input foundation
 

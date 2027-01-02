@@ -3,7 +3,7 @@
 
 use core::fmt;
 
-use crate::block::{BlockDevice, BlockError, Sector, SECTOR_SIZE};
+use crate::block::{validate_sectors, BlockDevice, BlockError, Sector, SECTOR_SIZE};
 use crate::exfat::{ExFat, ExFatError};
 use crate::fat16::{Fat16, Fat16Error};
 use crate::fat32::{Fat32, Fat32Error};
@@ -334,6 +334,24 @@ impl<B: BlockDevice> BlockDevice for Window<B> {
             return Err(BlockError::OutOfBounds);
         }
         self.device.read_sector(self.start + lba, buffer)
+    }
+
+    fn read_sectors(&mut self, lba: u64, buffer: &mut [u8]) -> Result<(), BlockError> {
+        let count = validate_sectors(lba, self.sector_count(), buffer.len())?;
+        if count == 0 {
+            return Err(BlockError::InvalidBufferLength);
+        }
+        let first = lba.checked_sub(self.shift).ok_or(BlockError::OutOfBounds)?;
+        let count = u64::try_from(count).map_err(|_| BlockError::OffsetOverflow)?;
+        if first >= self.sectors || count > self.sectors - first {
+            return Err(BlockError::OutOfBounds);
+        }
+        let absolute = self
+            .start
+            .checked_add(first)
+            .ok_or(BlockError::OffsetOverflow)?;
+        validate_sectors(absolute, self.device.sector_count(), buffer.len())?;
+        self.device.read_sectors(absolute, buffer)
     }
 
     fn write_sector_data(&mut self, lba: u64, buffer: &Sector) -> Result<(), BlockError> {
@@ -683,4 +701,112 @@ pub fn not_found(error: &VolumeError) -> bool {
             | VolumeError::Fat16(Fat16Error::File(FileError::NotFound))
             | VolumeError::ExFat(ExFatError::File(FileError::NotFound))
     )
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use std::vec::Vec;
+
+    use super::*;
+
+    struct Mock {
+        sectors: Vec<Sector>,
+        calls: Vec<(u64, usize)>,
+        single_reads: usize,
+    }
+
+    impl Mock {
+        fn new(count: usize) -> Self {
+            let mut sectors = std::vec![[0; SECTOR_SIZE]; count];
+            for (lba, sector) in sectors.iter_mut().enumerate() {
+                for byte in sector.iter_mut() {
+                    *byte = lba as u8;
+                }
+            }
+            Self {
+                sectors,
+                calls: Vec::new(),
+                single_reads: 0,
+            }
+        }
+    }
+
+    impl BlockDevice for Mock {
+        fn sector_count(&self) -> u64 {
+            self.sectors.len() as u64
+        }
+
+        fn read_sector_data(&mut self, lba: u64, buffer: &mut Sector) -> Result<(), BlockError> {
+            self.single_reads += 1;
+            *buffer = self.sectors[lba as usize];
+            Ok(())
+        }
+
+        fn read_sectors(&mut self, lba: u64, buffer: &mut [u8]) -> Result<(), BlockError> {
+            self.calls.push((lba, buffer.len()));
+            let count = validate_sectors(lba, self.sector_count(), buffer.len())?;
+            for index in 0..count {
+                let offset = index * SECTOR_SIZE;
+                buffer[offset..offset + SECTOR_SIZE]
+                    .copy_from_slice(&self.sectors[lba as usize + index]);
+            }
+            Ok(())
+        }
+    }
+
+    fn expected_bytes(mock: &Mock, first: usize, count: usize) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(count * SECTOR_SIZE);
+        for sector in &mock.sectors[first..first + count] {
+            bytes.extend_from_slice(sector);
+        }
+        bytes
+    }
+
+    #[test]
+    fn window_forwards_a_translated_run_once() {
+        let mock = Mock::new(16);
+        let expected = expected_bytes(&mock, 11, 2);
+        let mut window = Window {
+            device: mock,
+            start: 10,
+            sectors: 4,
+            shift: 1,
+        };
+        let mut buffer = [0; 2 * SECTOR_SIZE];
+
+        assert_eq!(window.read_sectors(2, &mut buffer), Ok(()));
+        assert_eq!(&buffer[..], &expected[..]);
+        assert_eq!(window.device.calls.len(), 1);
+        assert_eq!(window.device.calls[0], (11, 2 * SECTOR_SIZE));
+        assert_eq!(window.device.single_reads, 0);
+    }
+
+    #[test]
+    fn window_rejects_invalid_runs_without_forwarding() {
+        let mut window = Window {
+            device: Mock::new(16),
+            start: 10,
+            sectors: 4,
+            shift: 1,
+        };
+        let mut run = [0; 2 * SECTOR_SIZE];
+
+        assert_eq!(
+            window.read_sectors(4, &mut run),
+            Err(BlockError::OutOfBounds)
+        );
+        assert_eq!(window.read_sectors(0, &mut run), Err(BlockError::OutOfBounds));
+        assert_eq!(
+            window.read_sectors(1, &mut [0; 1]),
+            Err(BlockError::InvalidBufferLength)
+        );
+        assert_eq!(
+            window.read_sectors(1, &mut []),
+            Err(BlockError::InvalidBufferLength)
+        );
+        assert!(window.device.calls.is_empty());
+        assert_eq!(window.device.single_reads, 0);
+    }
 }

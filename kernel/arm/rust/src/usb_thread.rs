@@ -20,6 +20,7 @@ use crate::sched;
 #[cfg(not(feature = "serial-network"))]
 use crate::usb::Speed;
 use crate::usb::{Error, Host};
+use crate::usb_diagnosis::time_ms as now_ms;
 use crate::usb_service::{self, NetworkIo, RoundState, Service};
 
 const RESTART_TICKS: u32 = 200;
@@ -273,10 +274,6 @@ impl usb_service::RoundStack for StackRound {
     fn poll(&mut self) {
         network::with_stack(|stack| stack.poll());
     }
-}
-
-fn now_ms() -> u64 {
-    sched::cpu_stats().0 * 10
 }
 
 fn set_link(link: Link) {

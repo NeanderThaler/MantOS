@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import json
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -51,6 +52,14 @@ class DiskUpdateTests(unittest.TestCase):
         destination = self.root / ("readback-" + path.strip("/").replace("/", "-"))
         self.sets.copy_out(path, destination)
         return destination.read_bytes()
+
+    def test_wifi_firmware_comes_from_the_named_folder(self):
+        with mock.patch.dict(os.environ, {"MANTOS_QCA_FIRMWARE": ""}):
+            self.assertEqual(make_disk.wifi_firmware(), [])
+        with mock.patch.dict(os.environ, {"MANTOS_QCA_FIRMWARE": "folder"}):
+            self.assertEqual(make_disk.wifi_firmware(), [
+                (Path("folder") / name, f"/MantOS/firmware/qca9377/{name}")
+                for name in ("firmware.bin", "board.bin")])
 
     def test_update_preserves_owner_files_and_configuration(self):
         self.sets.copy_in(self.source("own", b"owner"), "/own.txt")

@@ -75,6 +75,8 @@ test-modules = []
 sd-read = []
 # Also reads modules from partition p3 of the card.
 sd-modules = ["sd-read"]
+# Measures how fast the SD card is read, before the programs. Only reads.
+sd-speed = ["sd-modules"]
 # Allows the USB-storage diagnostic to write one sector. Never enable in the normal image.
 usb-storage-write = []
 # Runs the disposable FAT32 persistence diagnostic in the system image.
@@ -86,6 +88,7 @@ hdmi-desktop = ["hdmi"]
 [dependencies]
 mantos-core = { path = "../../shared" }
 rtl8188cus = { package = "mantos-rtl8188cus", path = "../../../drivers/rtl8188cus", optional = true }
+smsc95xx = { package = "mantos-smsc95xx", path = "../../../drivers/smsc95xx" }
 
 [profile.release]
 codegen-units = 1

@@ -1380,6 +1380,15 @@ pub(crate) mod tests {
     use std::string::String;
     use std::vec::Vec;
 
+    std::thread_local! {
+        static NOTIFIED: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Takes the kinds of events which were told to the threads.
+    pub(crate) fn notifications() -> Vec<u32> {
+        NOTIFIED.with(|notified| core::mem::take(&mut *notified.borrow_mut()))
+    }
+
     static FALLBACK_IMAGE: [u8; 5000] = [b'f'; 5000];
 
     static TEST_ROOT: [RamEntry<'static>; 3] = [
@@ -1773,7 +1782,9 @@ pub(crate) mod tests {
             }
             Self::wait_event(ticks)
         }
-        fn notify(_kind: u32) {}
+        fn notify(kind: u32) {
+            NOTIFIED.with(|notified| notified.borrow_mut().push(kind));
+        }
         fn return_event(_mask: u32) {}
         fn cpu_stats() -> (u64, u64) {
             (100, 25)

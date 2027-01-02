@@ -2,7 +2,7 @@
 
 Programs call the kernel through **`int 0x80`** on the PC and **`svc #0`** on the Raspberry Pi. The calls below have the same numbers on both; these are MantOS numbers, not Linux ones. The numbers and most calls are [shared](../kernel/shared/src/syscall.rs): processes, the console, files, terminals and the network.
 
-- **PC:** all calls work except the battery call 100 of the tablet, which returns `-1`, and the wireless calls 84–87 unless the kernel was [built with the firmware of the USB stick](qca9377-firmware.md). Audio call 136 provides the shared stream core, but there is no PC playback driver yet; valid operations return `AudioError::DeviceUnavailable` (`-6`) until a PC backend is registered. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
+- **PC:** all calls work except the battery call 100 of the tablet, which returns `-1`, and the wireless calls 84–87 unless the [module `wifi`](qca9377-firmware.md#the-module-pc) runs with its stick and firmware. Audio call 136 provides the shared stream core, but there is no PC playback driver yet; valid operations return `AudioError::DeviceUnavailable` (`-6`) until a PC backend is registered. The [dispatcher](../kernel/x64/src/arch/x86_64/syscall.rs) answers those that need a PC driver.
 - **Raspberry Pi:** the wireless calls 84–87 and the battery call 100 of the tablet return `-1`. The display has no mouse cursor, palette images or screen modes, so calls 42, 56 and 57 return `0`. Audio call 136 provides the shared stream core, but there is no Pi playback driver yet; valid operations return `AudioError::DeviceUnavailable` (`-6`) until a Pi backend is registered. Calls 2 and 21 read the [queues of the USB keyboard and mouse](drivers.md), filled by the normal system image's shared USB thread. Without a terminal, call 2 returns keys only to the process that owns the display, matching the PC console rule; terminal-owned programs continue to use their terminal input. Files outside `/tmp` are part of the kernel image, so call 13 fails there; `/tmp` is writable memory and disappears at restart. The [drivers](../kernel/arm/rust/src/process.rs) of the Pi run in QEMU and [on the board](../kernel/arm/rust/README.md#mantos-with-the-status-display).
 
 ## Calling convention and table notation
@@ -159,12 +159,23 @@ The [process handlers](../kernel/shared/src/syscall.rs) copy paths and argument 
 | 104 | `SYS_CURRENT_DIR` | `out: ptr`, `capacity: word` | Copies the inherited working directory including NUL; returns its length or a negative error. |
 | 105 | `SYS_SET_CURRENT_DIR` | `path: in ptr` | Sets the current process directory after checking that it exists; children inherit it. Returns `0` or `-1`. |
 
-On the PC, `SYS_CLOCK` uses an invariant TSC calibrated twice against a 20 ms
-PIT channel-2 one-shot with interrupts disabled. Without invariant TSC it uses
-PIT ticks and the latched counter between ticks; a pending tick can briefly hold
-that fallback. If interrupts stay off across a PIT wrap, it cannot reconstruct
-the missed wrap and clamps instead of going backwards. The Pi extends its 1 MHz
-counter from every raw sample, including timer interrupts and clock reads.
+`SYS_CLOCK` counts in microseconds on every machine, independently of the 10 ms tick
+of `SYS_TICKS` and of the limits of the waiting calls: a program which sleeps still
+wakes with the tick. [`worker clock SECONDS`](../programs/worker/src/main.rs) shows
+the smallest step and the time of one read.
+
+| Machine | Source | Step | Rate error |
+| --- | --- | --- | --- |
+| PC with an invariant TSC | TSC, calibrated twice against a 20 ms PIT one-shot | 1 µs | estimated at up to 200 millionths, from the PIT crystal and the calibration |
+| PC without it, also QEMU without KVM | counted PIT ticks and the counter of the current one | 1 µs (the PIT counts every 0.84 µs) | that of the PIT crystal |
+| Raspberry Pi 1 | 1 MHz system timer | 1 µs | that of its crystal |
+| Galaxy Tab S | global counter of the MCT, from a 24 MHz crystal | 1 µs | that of its crystal; about 130 millionths against a PC over 120 s, as precise as that measurement was |
+
+A read costs a system call, so intervals of a few microseconds include it. Without an
+invariant TSC it also reads the timer chips through slow ports. There, if interrupts
+stay off longer than a tick, the clock loses the missed ticks and holds its last value
+instead of going backwards. The Pi and the tablet extend the low 32 bits of their
+counter, which wrap after 71 minutes, on every tick and every read.
 
 A process that the kernel stops after a CPU fault has exit status `139`, exposed as `EXIT_FAULT` in the SDK. A program can also return this value itself; only call 126 tells the difference.
 
@@ -323,7 +334,7 @@ Each process has one fixed table entry with a unique identifier and a small ring
 
 ## Wireless networks (Galaxy Tab and PC)
 
-These calls work in tablet images with the Broadcom Wi-Fi firmware and on the PC with the [QCA9377 driver and firmware](qca9377-firmware.md). The Pi returns `-1`; without the firmware or the stick, the PC reports `WIFI_STATE_UNAVAILABLE`. Only the PC module attaches a network adapter after joining; the built-in driver only scans and joins. Scan and connect are asynchronous: the calls queue work for the driver and never wait for firmware or a WPA handshake.
+These calls work in tablet images with the Broadcom Wi-Fi firmware and on the PC with the [module `wifi`](qca9377-firmware.md#the-module-pc). The Pi returns `-1`; without the module, the firmware or the stick, the PC reports `WIFI_STATE_UNAVAILABLE`. The PC module attaches a network adapter after joining. Scan and connect are asynchronous: the calls queue work for the driver and never wait for firmware or a WPA handshake.
 
 | ID | Call | Inputs (types) | Result (`sword` unless noted) |
 | --- | --- | --- | --- |
@@ -359,7 +370,7 @@ The SDK wrappers are `memory_map(length)`, `memory_unmap(address, length)`, and 
 | --- | --- | --- | --- |
 | 138 | `SYS_USB` | `request: in ptr` to `UsbRequest` | Versioned access of a [module](modules.md) to its USB device. `0`, a handle or a number of bytes, or a negative error. The Pi and the tablet answer `-9`. |
 | 139 | `SYS_NET_ADAPTER` | `request: in ptr` to `NetAdapterRequest` | Versioned copy-based access of one authorized module adapter. Returns `0` or a frame count, or a negative error. The Pi and the tablet answer `-9`. |
-| 140 | `SYS_WIFI_DRIVER` | `request: in ptr` to `WifiDriverRequest` | The [module of the Wi-Fi stick](qca9377-firmware.md#the-driver-as-a-module-pc) takes the commands of calls 84–87 and answers them. `0`, a command with its number, or a negative error: `-2` for every other program. The Pi and the tablet answer `-9`. |
+| 140 | `SYS_WIFI_DRIVER` | `request: in ptr` to `WifiDriverRequest` | The [module of the Wi-Fi stick](qca9377-firmware.md#the-module-pc) takes the commands of calls 84–87 and answers them. `0`, a command with its number, or a negative error: `-2` for every other program. The Pi and the tablet answer `-9`. |
 
 `UsbRequest` (40 bytes, alignment 8, in [usb_abi.rs](../abi/src/usb_abi.rs)) holds `version:u32` (1), `operation:u32`, `handle:u32`, `endpoint:u32`, `setup:[u8; 8]`, `buffer:u64` and `length:u64`. Only the process which the module manager runs for the module of [`devices.yml`](settings.md), or its replacement candidate, may call it; every operation is checked. The kernel owns all rings and DMA buffers and only copies between them and the caller's memory.
 

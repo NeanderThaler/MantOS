@@ -3,8 +3,9 @@
 //!
 //! Nothing is expected from the bootloader: the driver sets the pins and
 //! switches the card off and on with GPY2[0] ("TF_EN" in Samsung's kernel). The
-//! card identifies itself at 400 kHz and then runs at 12 MHz with four data
-//! lines.
+//! card identifies itself at 400 kHz and then runs with four data lines at up
+//! to 25 MHz from the MPLL. Without a running MPLL, and after a transfer which
+//! failed, it runs at 12 MHz from the crystal.
 //!
 //! [`SdCard::init`] does not touch the PMIC. The slot also has two of its
 //! regulators, and Samsung's kernel switches the one of the signal lines off
@@ -16,9 +17,12 @@ pub mod dwmmc;
 use self::dwmmc::{update, Data, DwMmc, MmcError, Response, Slot};
 use super::i2c::{self, pmic_update, I2c};
 use super::{Mmio, Registers};
-use crate::block::{BlockDevice, BlockError, Sector, SECTOR_SIZE};
+use crate::block::{validate_sectors, BlockDevice, BlockError, Sector, SECTOR_SIZE};
 
 const GPIO_BASE: usize = 0x1340_0000;
+const MAX_READ_SECTORS: usize = 128;
+/// The clock for data: the most a card takes without a switch to high speed.
+const DATA_HZ: u32 = 25_000_000;
 
 /// PMIC registers and the values which switch on, at 2.8 V, LDO13 (the card's
 /// signal lines) and LDO19 (its supply in the mainline device tree).
@@ -66,6 +70,8 @@ const PINS_PULL_UP: u32 = 0x3fcc;
 
 /// Error bits of the card status, including "card is locked".
 const CARD_ERRORS: u32 = 0xfff9_8008;
+/// CMD12 may report OUT_OF_RANGE when a run ends at the last sector.
+const STOP_ERRORS: u32 = CARD_ERRORS & !(1 << 31);
 /// Ready for data, in the transfer state.
 const CARD_READY: u32 = 1 << 8 | 4 << 9;
 const CARD_STATE: u32 = 1 << 8 | 0xf << 9;
@@ -250,7 +256,7 @@ impl<R: Registers, C: FnMut() -> u32> SdCard<R, C> {
         if !self.block_addressing {
             self.checked(16, SECTOR_SIZE as u32)?;
         }
-        self.identity.clock_hz = self.mmc.set_clock(25_000_000)?;
+        self.identity.clock_hz = self.mmc.set_fast_clock(DATA_HZ)?;
         self.sectors = sectors;
         Ok(())
     }
@@ -300,6 +306,15 @@ impl<R: Registers, C: FnMut() -> u32> SdCard<R, C> {
             .transfer(command, address, SECTOR_SIZE, data, |status| {
                 status & CARD_ERRORS == 0
             });
+        self.finish_transfer(command, lba, result)
+    }
+
+    fn finish_transfer(
+        &mut self,
+        command: u8,
+        lba: u64,
+        result: Result<u32, MmcError>,
+    ) -> Result<(), SdError> {
         if let Err(error) = result {
             self.failure = Some(Failure {
                 command,
@@ -312,9 +327,32 @@ impl<R: Registers, C: FnMut() -> u32> SdCard<R, C> {
             // "illegal command" which CMD12 may have left behind.
             let _ = self.mmc.abort(12, 0, Response::Short);
             let _ = self.mmc.command(13, self.rca, Response::Short);
+            // A transfer which fails at the fast clock is not tried with it
+            // again: the card stays on the crystal until it is initialized anew.
+            let refused = matches!(error, MmcError::Response { .. });
+            if !refused && self.identity.clock_hz > dwmmc::INPUT_HZ {
+                if let Ok(hz) = self.mmc.set_crystal_clock(DATA_HZ) {
+                    self.identity.clock_hz = hz;
+                }
+            }
         }
         result?;
         Ok(())
+    }
+
+    fn read_run(&mut self, lba: u64, buffer: &mut [u8]) -> Result<(), SdError> {
+        self.transfer(18, lba, Data::Read(buffer))?;
+        let result = self.mmc.abort(12, 0, Response::Short).and_then(|status| {
+            if status & STOP_ERRORS == 0 {
+                Ok(status)
+            } else {
+                Err(MmcError::Response {
+                    command: 12,
+                    response: status,
+                })
+            }
+        });
+        self.finish_transfer(12, lba, result)
     }
 
     /// A command which the card answers with its status.
@@ -375,6 +413,25 @@ impl<R: Registers, C: FnMut() -> u32> BlockDevice for SdCard<R, C> {
         self.read_block(lba, buffer)
             .map_err(|_| BlockError::ReadFailed)
     }
+
+    fn read_sectors(&mut self, lba: u64, buffer: &mut [u8]) -> Result<(), BlockError> {
+        let count = validate_sectors(lba, self.sector_count(), buffer.len())?;
+        if count == 0 {
+            return Err(BlockError::InvalidBufferLength);
+        }
+        if count == 1 {
+            return self.read_sector(lba, buffer);
+        }
+        for (index, part) in buffer
+            .chunks_mut(MAX_READ_SECTORS * SECTOR_SIZE)
+            .enumerate()
+        {
+            let run_lba = lba + (index * MAX_READ_SECTORS) as u64;
+            self.read_run(run_lba, part)
+                .map_err(|_| BlockError::ReadFailed)?;
+        }
+        Ok(())
+    }
 }
 
 /// A card which may also be written, from [`SdCard::allow_writes`].
@@ -398,6 +455,10 @@ impl<R: Registers, C: FnMut() -> u32> BlockDevice for WritableSdCard<R, C> {
 
     fn read_sector_data(&mut self, lba: u64, buffer: &mut Sector) -> Result<(), BlockError> {
         self.0.read_sector_data(lba, buffer)
+    }
+
+    fn read_sectors(&mut self, lba: u64, buffer: &mut [u8]) -> Result<(), BlockError> {
+        self.0.read_sectors(lba, buffer)
     }
 
     fn write_sector_data(&mut self, lba: u64, buffer: &Sector) -> Result<(), BlockError> {
@@ -439,6 +500,8 @@ mod tests {
     use super::*;
 
     const WORDS: usize = SECTOR_SIZE / 4;
+    // BYTCNT is private to the controller module; its register offset is 0x20.
+    const TEST_BYTCNT: usize = 0x20;
 
     #[derive(Clone, Copy, Default, PartialEq)]
     enum Fault {
@@ -448,8 +511,10 @@ mod tests {
         DeadController,
         Silent,
         NeverReady,
-        /// The card answers CMD17 and CMD24 with "out of range".
+        /// The card answers CMD17, CMD18 and CMD24 with "out of range".
         CardError,
+        /// CMD12 reports "out of range" at the end of a run.
+        StopOutOfRange,
         DataCrc,
         NoData,
         ShortData,
@@ -520,15 +585,16 @@ mod tests {
                     }
                     7 << 9
                 }
-                17 | 24 if self.fault == Fault::CardError => 1 << 31,
+                12 if self.fault == Fault::StopOutOfRange => 1 << 31,
+                17 | 18 | 24 if self.fault == Fault::CardError => 1 << 31,
                 _ => CARD_READY,
             };
             self.values.insert(RESP0, response);
-            if index == 17 && response & CARD_ERRORS == 0 {
+            if (index == 17 || index == 18) && response & CARD_ERRORS == 0 {
                 let words = match self.fault {
                     Fault::NoData => return,
                     Fault::ShortData => 100,
-                    _ => 128,
+                    _ => self.value(TEST_BYTCNT) / 4,
                 };
                 self.fifo.borrow_mut().extend((0..words).map(pattern));
                 let crc = if self.fault == Fault::DataCrc {
@@ -661,6 +727,10 @@ mod tests {
         host(&mut card).commands.clear();
         card.read_block(3, &mut [0; SECTOR_SIZE]).unwrap();
         assert_eq!(sent(&mut card), [(17, 3 * 512)]);
+        host(&mut card).commands.clear();
+        let mut run = [0; 2 * SECTOR_SIZE];
+        card.read_sectors(3, &mut run).unwrap();
+        assert_eq!(sent(&mut card), [(18, 3 * 512), (12, 0)]);
     }
 
     #[test]
@@ -705,6 +775,97 @@ mod tests {
             }
             assert_eq!(sent(&mut card).last(), Some(&(17, 9)));
         }
+    }
+
+    #[test]
+    fn reads_runs_with_cmd18_and_cmd12() {
+        let mut card = ready(Fault::None);
+        let mut buffer = [0; 3 * SECTOR_SIZE];
+        assert_eq!(card.read_sectors(9, &mut buffer), Ok(()));
+        assert_eq!(sent(&mut card), [(18, 9), (12, 0)]);
+        let expected: Vec<u8> = (0..3 * WORDS)
+            .flat_map(|word| pattern(word as u32).to_le_bytes())
+            .collect();
+        assert_eq!(buffer.as_slice(), expected.as_slice());
+    }
+
+    #[test]
+    fn runs_at_25_mhz_and_falls_back_to_the_crystal_on_a_data_error() {
+        let mut card = card(false, Fault::None, 1);
+        // 24 MHz * 266 / 3 / 4 = 532 MHz.
+        let cmu = card.mmc.registers().1;
+        cmu.write(dwmmc::MPLL_CON0, dwmmc::PLL_RUNNING | 266 << 16 | 3 << 8 | 2);
+        cmu.write(dwmmc::SRC_TOP6, 1);
+        card.init().unwrap();
+        assert_eq!(card.identity().clock_hz, 24_181_818);
+        let mut run = [0; 2 * SECTOR_SIZE];
+        host(&mut card).fault = Fault::DataCrc;
+        assert_eq!(card.read_sectors(1, &mut run), Err(BlockError::ReadFailed));
+        assert_eq!(card.identity().clock_hz, dwmmc::INPUT_HZ);
+        host(&mut card).fault = Fault::None;
+        assert_eq!(card.read_sectors(1, &mut run), Ok(()));
+    }
+
+    #[test]
+    fn splits_runs_at_128_sectors() {
+        let mut card = ready(Fault::None);
+        let mut buffer = std::vec![0; 129 * SECTOR_SIZE];
+        assert_eq!(card.read_sectors(3, &mut buffer), Ok(()));
+        assert_eq!(sent(&mut card), [(18, 3), (12, 0), (18, 131), (12, 0)]);
+    }
+
+    #[test]
+    fn a_single_sector_run_still_uses_cmd17() {
+        let mut card = ready(Fault::None);
+        let mut sector = [0; SECTOR_SIZE];
+        assert_eq!(card.read_sectors(4, &mut sector), Ok(()));
+        assert_eq!(sent(&mut card), [(17, 4)]);
+    }
+
+    #[test]
+    fn invalid_runs_send_no_commands() {
+        let mut card = ready(Fault::None);
+        assert_eq!(
+            card.read_sectors(0, &mut []),
+            Err(BlockError::InvalidBufferLength)
+        );
+        let mut short = [0; SECTOR_SIZE + 1];
+        assert_eq!(
+            card.read_sectors(0, &mut short),
+            Err(BlockError::InvalidBufferLength)
+        );
+        let end = card.sector_count();
+        let mut past_end = std::vec![0; 2 * SECTOR_SIZE];
+        assert_eq!(
+            card.read_sectors(end - 1, &mut past_end),
+            Err(BlockError::OutOfBounds)
+        );
+        assert!(sent(&mut card).is_empty());
+    }
+
+    #[test]
+    fn ignores_out_of_range_in_the_cmd12_response() {
+        let mut card = ready(Fault::StopOutOfRange);
+        let mut buffer = [0; 2 * SECTOR_SIZE];
+        assert_eq!(card.read_sectors(4, &mut buffer), Ok(()));
+        assert_eq!(sent(&mut card), [(18, 4), (12, 0)]);
+    }
+
+    #[test]
+    fn a_failed_run_recovers_and_the_next_read_works() {
+        let mut card = ready(Fault::DataCrc);
+        let mut buffer = std::vec![0; 2 * SECTOR_SIZE];
+        assert_eq!(
+            card.read_sectors(1, &mut buffer),
+            Err(BlockError::ReadFailed)
+        );
+        assert_eq!(sent(&mut card), [(18, 1), (12, 0), (13, 0x1234_0000)]);
+        assert_eq!(card.failure().map(|failure| failure.command), Some(18));
+        host(&mut card).fault = Fault::None;
+        host(&mut card).commands.clear();
+        let mut sector = [0; SECTOR_SIZE];
+        assert_eq!(card.read_sector(2, &mut sector), Ok(()));
+        assert_eq!(sent(&mut card), [(17, 2)]);
     }
 
     #[test]
