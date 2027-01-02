@@ -3,9 +3,10 @@
     push.py IMAGE HOST [--env FILE] [--install]
 
 By default, logs in over telnet, starts the file server in the background,
-uploads IMAGE to /tmp with HTTP PUT, and runs "kernel reload" with the image's
-SHA-256. With --install, runs "kernel install" instead and stages one trial at
-the next restart without reloading or restarting the running kernel.
+uploads IMAGE to /tmp and any referenced program folders to the card with HTTP
+PUT, and runs "kernel reload" with the image's SHA-256. With --install, runs
+"kernel install" instead and stages one trial at the next restart without
+reloading or restarting the running kernel.
 The password comes from MANTOS_PASSWORD or from MANTOS_PASSWORD=... in FILE.
 The password is never printed. Uses only the Python standard library.
 """
@@ -120,10 +121,10 @@ def start_fileserver(sock):
         raise PushError(f"fileserver did not start: {output!r}")
 
 
-def upload(host, password, data):
+def upload(host, password, data, remote_path=REMOTE_PATH):
     token = base64.b64encode(b"mantos:" + password).decode("ascii")
     header = (
-        f"PUT {REMOTE_PATH} HTTP/1.1\r\n"
+        f"PUT {remote_path} HTTP/1.1\r\n"
         f"Host: {host}\r\n"
         f"Authorization: Basic {token}\r\n"
         f"Content-Length: {len(data)}\r\n"
@@ -153,6 +154,23 @@ def upload(host, password, data):
     if not first.startswith((b"HTTP/1.1 201 ", b"HTTP/1.1 204 ")):
         body = reply.split(b"\r\n\r\n", 1)[-1].decode("utf-8", "replace").strip()
         raise PushError(f"upload failed: {first.decode(errors='replace')} {body}")
+
+
+def find_program_folders(image, data):
+    if b"MantOS/programs/" not in data:
+        return []
+    root = image.parent / "card" / "MantOS" / "programs"
+    folders = [
+        folder for folder in sorted(root.glob("*"))
+        if folder.is_dir()
+        and f"MantOS/programs/{folder.name}".encode() in data
+    ]
+    if not folders:
+        raise PushError(
+            f"{image}: image references MantOS/programs/, but no matching local "
+            f"program folder exists in {root}"
+        )
+    return folders
 
 
 def install_kernel(sock):
@@ -253,11 +271,20 @@ def main(argv=None):
         data = args.image.read_bytes()
         if len(data) > MAX_UPLOAD:
             raise PushError(f"image is {len(data)} bytes; fileserver allows at most 16 MiB")
+        program_folders = find_program_folders(args.image, data)
         digest = hashlib.sha256(data).hexdigest()
         print(f"uploading {args.image} ({len(data)} bytes) to {args.host}")
         shell = telnet_login(args.host, password)
         try:
             start_fileserver(shell)
+            for folder in program_folders:
+                remote = f"/sd/MantOS/programs/{folder.name}"
+                for directory in ("/sd/MantOS", "/sd/MantOS/programs", remote):
+                    shell_command(shell, f"mkdir {directory}")
+                for program in sorted(folder.iterdir()):
+                    if program.is_file():
+                        upload(args.host, password, program.read_bytes(),
+                               f"{remote}/{program.name}")
             upload(args.host, password, data)
             if args.install:
                 print("uploaded; staging the image for one trial at the next restart")
