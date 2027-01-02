@@ -52,6 +52,101 @@ pub trait ReadOnlyFileSystem {
     fn list(&mut self, path: &str, output: &mut [Self::Entry]) -> Result<usize, FileError>;
 }
 
+/// The most bytes of one read of [`read_whole`]. A disk driver may keep
+/// interrupts off for one read.
+const READ_STEP: usize = 32 * 1024;
+/// The longest path of a file of [`read_set`].
+const SET_PATH: usize = 96;
+
+/// Reads the whole file `path` into `output` and returns its length. A longer
+/// file is [`FileError::BufferTooSmall`]; one which changes its length while it
+/// is read is [`FileError::Io`]. `beat` is called after each part, so that a slow
+/// disk does not look like a hang.
+pub fn read_whole(
+    files: &mut dyn FileSystem,
+    path: &str,
+    output: &mut [u8],
+    beat: &mut dyn FnMut(),
+) -> Result<usize, FileError> {
+    let size = files.file_size_result(path)?;
+    if size.is_some_and(|size| size > output.len() as u64) {
+        return Err(FileError::BufferTooSmall);
+    }
+    let mut length = 0;
+    while length < output.len() {
+        let end = output.len().min(length + READ_STEP);
+        let part = &mut output[length..end];
+        let count = files.read_range_result(path, length as u64, part)?;
+        if count > part.len() {
+            return Err(FileError::BufferTooSmall);
+        }
+        if count == 0 {
+            break;
+        }
+        length += count;
+        beat();
+    }
+    let mut extra = [0];
+    if size.is_some_and(|size| size != length as u64)
+        || files.read_range_result(path, length as u64, &mut extra)? != 0
+    {
+        return Err(FileError::Io);
+    }
+    Ok(length)
+}
+
+/// One file of a set for [`read_set`].
+pub struct SetFile<'a> {
+    pub name: &'a str,
+    /// Its size is the most which the file may have.
+    pub buffer: &'a mut [u8],
+    /// The length of the file, once read.
+    pub length: usize,
+}
+
+/// Reads the files of `set`, all from the first of `folders` which holds every
+/// one of them: the current version first, then its fallbacks. Files of
+/// different folders are never mixed. An empty file is not accepted.
+///
+/// `rejected` gets the folder, the name and the error of the file which made a
+/// folder unusable, or `None` for an empty file. Returns the index of the folder
+/// which was read.
+pub fn read_set(
+    files: &mut dyn FileSystem,
+    folders: &[&str],
+    set: &mut [SetFile],
+    beat: &mut dyn FnMut(),
+    rejected: &mut dyn FnMut(&str, &str, Option<FileError>),
+) -> Option<usize> {
+    'folders: for (index, &folder) in folders.iter().enumerate() {
+        for file in set.iter_mut() {
+            let mut path = [0; SET_PATH];
+            let result = match join(folder, file.name, &mut path) {
+                Some(path) => read_whole(files, path, file.buffer, beat),
+                None => Err(FileError::InvalidPath),
+            };
+            match result {
+                Ok(length) if length > 0 => file.length = length,
+                result => {
+                    rejected(folder, file.name, result.err());
+                    continue 'folders;
+                }
+            }
+        }
+        return Some(index);
+    }
+    None
+}
+
+fn join<'a>(folder: &str, name: &str, output: &'a mut [u8]) -> Option<&'a str> {
+    let length = folder.len() + 1 + name.len();
+    let output = output.get_mut(..length)?;
+    output[..folder.len()].copy_from_slice(folder.as_bytes());
+    output[folder.len()] = b'/';
+    output[folder.len() + 1..].copy_from_slice(name.as_bytes());
+    core::str::from_utf8(output).ok()
+}
+
 /// The files that programs can use.
 pub trait FileSystem {
     /// Whether this mount is currently visible. This is a nonblocking query.
@@ -561,5 +656,75 @@ mod tests {
         }
         assert_eq!(image.list_entries("/docs/"), Ok(EXAMPLE_DOCS));
         assert_eq!(image.list_entries("/docs//"), Err(FileError::InvalidPath));
+    }
+}
+
+#[cfg(test)]
+mod whole_tests {
+    use super::*;
+
+    static FOLDER: &[RamEntry] = &[
+        RamEntry::file("a", b"new"),
+        RamEntry::file("empty", b""),
+    ];
+    static OLD: &[RamEntry] = &[
+        RamEntry::file("a", b"old"),
+        RamEntry::file("b", b"second"),
+    ];
+    static ROOT: &[RamEntry] = &[
+        RamEntry::directory("current", FOLDER),
+        RamEntry::directory("fallback", OLD),
+    ];
+
+    #[test]
+    fn whole_file_is_bounded() {
+        let mut files = RamFileSystem::new(ROOT);
+        let mut output = [0; 3];
+        assert_eq!(read_whole(&mut files, "current/a", &mut output, &mut || {}), Ok(3));
+        assert_eq!(&output, b"new");
+        assert_eq!(
+            read_whole(&mut files, "current/a", &mut [0; 2], &mut || {}),
+            Err(FileError::BufferTooSmall)
+        );
+        assert_eq!(
+            read_whole(&mut files, "current/none", &mut output, &mut || {}),
+            Err(FileError::NotFound)
+        );
+    }
+
+    #[test]
+    fn a_set_comes_from_one_folder() {
+        let mut files = RamFileSystem::new(ROOT);
+        let (mut a, mut b) = ([0; 8], [0; 8]);
+        let mut set = [
+            SetFile { name: "a", buffer: &mut a, length: 0 },
+            SetFile { name: "b", buffer: &mut b, length: 0 },
+        ];
+        let mut rejections = 0;
+        let folder = read_set(
+            &mut files,
+            &["current", "fallback"],
+            &mut set,
+            &mut || {},
+            &mut |folder, name, error| {
+                assert_eq!((folder, name, error), ("current", "b", Some(FileError::NotFound)));
+                rejections += 1;
+            },
+        );
+        assert_eq!((folder, rejections), (Some(1), 1));
+        assert_eq!((set[0].length, set[1].length), (3, 6));
+        assert_eq!(&a[..3], b"old");
+    }
+
+    #[test]
+    fn an_empty_file_is_not_a_set() {
+        let mut files = RamFileSystem::new(ROOT);
+        let mut buffer = [0; 8];
+        let mut set = [SetFile { name: "empty", buffer: &mut buffer, length: 0 }];
+        let mut empty = false;
+        let folder = read_set(&mut files, &["current"], &mut set, &mut || {}, &mut |_, _, error| {
+            empty = error.is_none();
+        });
+        assert_eq!((folder, empty), (None, true));
     }
 }

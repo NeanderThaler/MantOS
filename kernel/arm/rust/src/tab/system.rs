@@ -1,9 +1,9 @@
 //! MantOS on the Galaxy Tab S: the desktop, operated by touch and an on-screen
 //! keyboard. The log view has the kernel's messages on the left and the `status`
 //! program's picture on the right, while other programs come and go. With the
-//! Wi-Fi firmware and a network in the build, also a web server and a telnet
-//! shell. The micro-USB port is a serial port with the log and a shell for the
-//! PC. A microSD card appears in `/sd` ([`storage`]).
+//! Wi-Fi firmware, in the image or on the card, and a network in the build, also
+//! a web server and a telnet shell. The micro-USB port is a serial port with the
+//! log and a shell for the PC. A microSD card appears in `/sd` ([`storage`]).
 //!
 //! It restarts into LineageOS when Home is pressed, after a long time without
 //! input and at the latest after the run time. The watchdog does the same if the
@@ -187,10 +187,69 @@ mod wireless {
     use mantos_core::net::wpa::derive_pmk_with_tick;
     use mantos_core::wifi::WifiCredentials;
 
-    static FIRMWARE: &[u8] =
-        include_bytes!(concat!(env!("MANTOS_WIFI_FIRMWARE"), "/bcmdhd_sta.bin"));
-    static NVRAM: &[u8] =
-        include_bytes!(concat!(env!("MANTOS_WIFI_FIRMWARE"), "/nvram_net.txt_4354_a1"));
+    /// The firmware and NVRAM of the image.
+    #[cfg(not(wifi_firmware_card))]
+    fn files() -> (&'static [u8], &'static [u8]) {
+        (
+            include_bytes!(concat!(env!("MANTOS_WIFI_FIRMWARE"), "/bcmdhd_sta.bin")),
+            include_bytes!(concat!(env!("MANTOS_WIFI_FIRMWARE"), "/nvram_net.txt_4354_a1")),
+        )
+    }
+
+    #[cfg(not(wifi_firmware_card))]
+    pub fn load() -> bool {
+        true
+    }
+
+    #[cfg(wifi_firmware_card)]
+    static mut FILES: (&[u8], &[u8]) = (&[], &[]);
+
+    /// The firmware and NVRAM which [`load`] read.
+    #[cfg(wifi_firmware_card)]
+    fn files() -> (&'static [u8], &'static [u8]) {
+        // SAFETY: Only written before the first thread.
+        unsafe { *addr_of_mut!(FILES) }
+    }
+
+    /// Reads both files from the card. Without them Wi-Fi stays off.
+    ///
+    /// # Safety
+    /// Call once, after the card was mounted and before the first thread.
+    #[cfg(wifi_firmware_card)]
+    pub unsafe fn load() -> bool {
+        use mantos_arm_smoke::{
+            memory,
+            tab::{storage, wifi_files},
+        };
+
+        // The kernel's own four MiB have no room for the files: a block of the
+        // memory for programs, which is kept if they are in it.
+        const LENGTH: usize = wifi_files::FIRMWARE_ROOM + wifi_files::NVRAM_ROOM;
+        const ORDER: usize = (LENGTH.next_power_of_two() / 4096).trailing_zeros() as usize;
+        let off = || {
+            let _ = writeln!(Console, "Wi-Fi: off, without its firmware");
+            wifi_control::disable();
+            false
+        };
+        let Some(block) = memory::allocate_block(ORDER) else {
+            let _ = writeln!(Console, "Wi-Fi: no memory for the firmware");
+            return off();
+        };
+        // SAFETY: The block is at least this long and nothing else uses it.
+        let buffer = unsafe {
+            core::ptr::write_bytes(block, 0, LENGTH);
+            core::slice::from_raw_parts_mut(block, LENGTH)
+        };
+        let (firmware, nvram) = buffer.split_at_mut(wifi_files::FIRMWARE_ROOM);
+        let Some((firmware_length, nvram_length)) = storage::load_wifi_firmware(firmware, nvram)
+        else {
+            memory::free_block(block, ORDER);
+            return off();
+        };
+        // SAFETY: Nothing else runs yet.
+        unsafe { *addr_of_mut!(FILES) = (&firmware[..firmware_length], &nvram[..nvram_length]) };
+        true
+    }
     pub const NETWORK: &str = include_str!(concat!(env!("MANTOS_PROGRAMS"), "/network.yml"));
     const SSID: Option<&str> = option_env!("MANTOS_WIFI_SSID");
     const KEY: Option<&str> = option_env!("MANTOS_WIFI_PMK");
@@ -231,7 +290,8 @@ mod wireless {
             mac: Some(mac()),
             tick: || unsafe { platform::feed_watchdog() },
         };
-        wifi::start(&mut Console, FIRMWARE, NVRAM, &settings, buffers)
+        let (firmware, nvram) = files();
+        wifi::start(&mut Console, firmware, nvram, &settings, buffers)
     }
 
     fn error_code(error: wifi::Error) -> i32 {
@@ -708,7 +768,9 @@ pub extern "C" fn mantos_arm_entry(atags: usize) -> ! {
         spawn(first);
         spawn(mantos_arm_smoke::tab::usb_serial::thread);
         #[cfg(wifi_firmware)]
-        spawn(wireless::thread);
+        if wireless::load() {
+            spawn(wireless::thread);
+        }
         sched::start()
         }
     }

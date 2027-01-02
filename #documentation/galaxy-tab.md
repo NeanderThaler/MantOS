@@ -23,7 +23,7 @@ Over the micro-USB cable, the PC sees the log and has a shell, see [USB console]
 | microSD | Controller `0x12220000`, card detect GPX2(4), GPY2(0) switches the card, supply LDO19 and signal lines LDO13 of the S2MPS11 |
 | 2D accelerator | FIMG2D 4.x at `0x10850000`, clocked with 333 MHz, memory management units at `0x10a60000` and `0x10a70000` |
 
-The tablet's kernel may take the first 4 MiB of RAM, because the Wi-Fi firmware is part of it. The 16 MiB from `0x20800000` are reserved for the picture of the desktop.
+The tablet's kernel may take the first 4 MiB of RAM, because the Wi-Fi firmware is part of it (if it is in the image; read from the card, it takes 1 MiB of the memory for programs). The 16 MiB from `0x20800000` are reserved for the picture of the desktop.
 
 ## 2D accelerator
 
@@ -103,7 +103,7 @@ Start such an image with `tools/trials/tablet/trial.py run … --stay`, which do
 
 ## Wi-Fi
 
-The chip needs Samsung's firmware and settings, `bcmdhd_sta.bin` and `nvram_net.txt_4354_a1` from `/system/etc/wifi` of LineageOS. They are not part of the repository. With them, MantOS loads the firmware, lists the networks around and, if the build names a network, joins it. The desktop's **Wi-Fi** window can also scan at runtime, show RSSI/channel/security, and connect to a WPA2-PSK network after password entry. The firmware has no WPA2 login of its own, so [wpa.rs](../kernel/shared/src/net/wpa.rs) does the handshake and runtime PMK derivation. A lost link starts the chip over. The build's network is joined again after a lost link or a scan, until the desktop connects to another one.
+The chip needs Samsung's firmware and settings, `bcmdhd_sta.bin` and `nvram_net.txt_4354_a1` from `/system/etc/wifi` of LineageOS. They are not part of the repository: `python3 tools/build.py tablet --wifi` without a folder downloads them into the [firmware cache](../tools/build/proprietary/README.md) and uses them from there. With them, MantOS loads the firmware, lists the networks around and, if the build names a network, joins it. The desktop's **Wi-Fi** window can also scan at runtime, show RSSI/channel/security, and connect to a WPA2-PSK network after password entry. The firmware has no WPA2 login of its own, so [wpa.rs](../kernel/shared/src/net/wpa.rs) does the handshake and runtime PMK derivation. A lost link starts the chip over. The build's network is joined again after a lost link or a scan, until the desktop connects to another one.
 
 ```sh
 python3 tools/build/tablet_build.py --system --wifi <folder with both files> \
@@ -111,6 +111,24 @@ python3 tools/build/tablet_build.py --system --wifi <folder with both files> \
 ```
 
 The optional build-time autostart holds the network's name and the key derived from the password: keep it private. Runtime passwords are used only for the connection request. In **Wi-Fi**, **Scan** or F5 lists networks with RSSI, channel and security; select a WPA2-PSK network, enter its 8–63 byte password and choose **Connect**. Other security types are shown but not accepted yet. Restore TWRP after the test. `adb shell cat /sys/class/net/wlan0/address` gives the address, so that the router hands out the same IP as to LineageOS. Telnet and the file server only start if the file also has `MANTOS_PASSWORD` with 8 to 128 characters; the image holds only its hash. See [settings](settings.md).
+
+### Firmware on the card
+
+**Untried on the tablet.** With `--wifi-from-card` instead of `--wifi <folder>`, the image does not contain the two files; `--env` and `--mac` work as above. Such an image is about 550 KiB smaller, so that `tools/trials/tablet/push.py` can send it ([issue #355](https://github.com/NeanderThaler/MantOS/issues/355)). MantOS reads the files from the [microSD card](#microsd-card) before it starts the chip:
+
+| File on the card | Most bytes |
+| --- | --- |
+| `MantOS/firmware/bcm4354/bcmdhd_sta.bin` | 768 KiB |
+| `MantOS/firmware/bcm4354/nvram_net.txt_4354_a1` | 16 KiB |
+
+Copy them from LineageOS, after the screen was unlocked once; `XXXX-XXXX` is the card's folder. Case does not matter in the folder names.
+
+```sh
+adb shell mkdir -p /mnt/media_rw/XXXX-XXXX/MantOS/firmware/bcm4354
+adb shell "cp /system/etc/wifi/bcmdhd_sta.bin /system/etc/wifi/nvram_net.txt_4354_a1 /mnt/media_rw/XXXX-XXXX/MantOS/firmware/bcm4354/; sync"
+```
+
+Both files are read from one folder. If one is missing, empty, too large or unreadable there, MantOS tries `MantOS/firmware/bcm4354/fallback` for both, for example for the files which worked before. Without a usable pair it logs why and leaves Wi-Fi off. The rule for a [kernel on trial](#kernels-on-the-card) still applies: without a network address within three minutes the installed MantOS takes over, so put the files on the card before the first upload. The card is read once at the start, so restart after changing it. The temporary eMMC runtime trial does not read the card, and the eMMC loader images have no Wi-Fi.
 
 Two things to know about the chip:
 

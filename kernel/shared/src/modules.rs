@@ -7,7 +7,7 @@ use core::fmt::Write;
 #[cfg(not(test))]
 use core::ptr::addr_of_mut;
 
-use crate::files::{FileError, FileSystem};
+use crate::files::{read_whole, FileError, FileSystem};
 use crate::message_abi::{Error, ModuleInfo};
 use crate::messages;
 use crate::runtime::{self, Target};
@@ -754,26 +754,6 @@ pub fn status_call<T: Target>(operation: u64, address: u64) -> i64 {
     })
 }
 
-fn read_reload(
-    files: &mut dyn FileSystem,
-    path: &str,
-    bytes: &mut [u8],
-) -> Result<usize, FileError> {
-    let size = files.file_size_result(path)?;
-    let length = files.read_range_result(path, 0, bytes)?;
-    if length > bytes.len() {
-        return Err(FileError::BufferTooSmall);
-    }
-    if size.is_some_and(|size| size != length as u64) {
-        return Err(FileError::Io);
-    }
-    let mut extra = [0];
-    if files.read_range_result(path, length as u64, &mut extra)? != 0 {
-        return Err(FileError::Io);
-    }
-    Ok(length)
-}
-
 fn reload_call_with<T: Target>(read: impl FnOnce(&mut [u8]) -> Result<usize, FileError>) -> i64 {
     let mut bytes = [0; 4096];
     let length = match read(&mut bytes) {
@@ -788,7 +768,7 @@ fn reload_call_with<T: Target>(read: impl FnOnce(&mut [u8]) -> Result<usize, Fil
 
 fn reload_call<T: Target>(path: &str) -> i64 {
     reload_call_with::<T>(|bytes| {
-        T::files_with_interrupts(|files| read_reload(files, path, bytes))
+        T::files_with_interrupts(|files| read_whole(files, path, bytes, &mut || {}))
             .unwrap_or(Err(FileError::Io))
     })
 }
@@ -1435,7 +1415,7 @@ mod tests {
             set_current_id(0);
             let result = reload_call_with::<Machine>(|bytes| {
                 let mut files = ReloadFiles { error };
-                let result = read_reload(&mut files, CONFIG, bytes);
+                let result = read_whole(&mut files, CONFIG, bytes, &mut || {});
                 assert_eq!(result, Err(error));
                 result
             });

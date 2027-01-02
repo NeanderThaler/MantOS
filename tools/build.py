@@ -13,32 +13,28 @@ The password for Telnet and the file server is MANTOS_PASSWORD from the
 environment or from .env; --password-file FILE reads another file, and
 --no-password builds an image which may be passed on. From Windows the build
 runs in WSL.
+
+`tablet --wifi` without a folder takes the Wi-Fi firmware from the cache of
+tools/build/proprietary/fetch_proprietary.py and downloads what is missing.
 """
 
 import os
 from pathlib import Path
-import re
 import shlex
 import subprocess
 import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools/build"))
+sys.path[:0] = [str(ROOT / "tools/build"), str(ROOT / "tools/build/proprietary")]
 import common  # noqa: E402
+from common import main_checkout, wsl_path  # noqa: E402
+import fetch_proprietary  # noqa: E402
 
 TARGETS = ("pc", "pi", "tablet")
 PI_MODES = ("--ethernet", "--native-log", "--display", "--selftest", "--system", "--desktop")
 PARTITION = "@@1048576"
 PASSWORD_ON_DISK = "::/MantOS/conf/password.yml"
-
-
-def wsl_path(path):
-    """C:\\folder as /mnt/c/folder; other arguments stay as they are."""
-    match = re.match(r"^([A-Za-z]):[\\/](.*)$", path)
-    if match:
-        return f"/mnt/{match[1].lower()}/" + match[2].replace("\\", "/")
-    return path.replace("\\", "/") if "\\" in path and os.path.exists(path) else path
 
 
 def run_in_wsl(arguments):
@@ -49,18 +45,6 @@ def run_in_wsl(arguments):
     if "MANTOS_PASSWORD" in environment:
         environment["WSLENV"] = ":".join(filter(None, [environment.get("WSLENV"), "MANTOS_PASSWORD"]))
     return subprocess.run(["wsl.exe", "bash", "-lc", script], env=environment).returncode
-
-
-def main_checkout(root=ROOT):
-    """A worktree has no .env of its own; the main checkout of its repository has."""
-    git = root / ".git"
-    if not git.is_file():
-        return root
-    directory = git.read_text(encoding="utf-8").partition(":")[2].strip()
-    if os.name != "nt":
-        directory = wsl_path(directory)
-    # MAIN/.git/worktrees/NAME
-    return (root / directory).resolve().parents[2]
 
 
 def password(file=None, root=ROOT):
@@ -105,7 +89,21 @@ def pi_command(options):
             "--copy-to", ROOT / "builds/pi" / mode]
 
 
+def add_wifi_firmware(options):
+    """`--wifi` without a folder means the cached firmware, fetched if missing."""
+    for index, option in enumerate(options):
+        following = options[index + 1:index + 2]
+        if option == "--wifi" and (not following or following[0].startswith("-")):
+            try:
+                folder = fetch_proprietary.fetch("tablet")
+            except (OSError, ValueError) as error:
+                sys.exit(f"Wi-Fi firmware: {error}")
+            return [*options[:index + 1], str(folder), *options[index + 1:]]
+    return options
+
+
 def tablet_command(options):
+    options = add_wifi_firmware(options)
     probe = "--probe" in options
     options = [option for option in options if option != "--probe"]
     emmc = any(option.startswith("--emmc-") for option in options)
